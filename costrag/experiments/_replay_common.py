@@ -73,15 +73,21 @@ def score_prediction(prediction: str, qa, embedder) -> dict:
     }
 
 
-def run_cost(usage_path: Path) -> float:
-    """Return total_dollars from a run's token log (0.0 if unreadable)."""
+def run_cost(usage_path: Path) -> tuple[float, float]:
+    """Return ``(total_dollars, total_llm_seconds)`` from a run's token log.
+
+    ``total_llm_seconds`` is the wall-clock time spent inside LLM calls
+    (the dominant time cost and the one that differs across methods).
+    Returns ``(0.0, 0.0)`` if the log is missing or unreadable.
+    """
     try:
         records = attributor.load(usage_path)
         if not records:
-            return 0.0
-        return float(attributor.summary(records)["total_dollars"])
+            return 0.0, 0.0
+        s = attributor.summary(records)
+        return float(s["total_dollars"]), float(s["total_latency_ms"]) / 1000.0
     except (FileNotFoundError, KeyError, ValueError):
-        return 0.0
+        return 0.0, 0.0
 
 
 def report(
@@ -123,7 +129,11 @@ def report(
     for cat in sorted(by_cat):
         v = by_cat[cat]
         print(f"  category {cat}: n={len(v):4d}  token-F1={sum(v) / len(v):.4f}")
-    print(f"\nresults:   {results_path}")
+    total_cost, total_llm_s = run_cost(usage_path)
+    n = len(results)
+    print(f"cost: ${total_cost:.4f} (${total_cost / n:.4f}/q)  " if n else "cost: $0", end="")
+    print(f"LLM time: {total_llm_s:.1f}s ({total_llm_s / n:.2f}s/q)" if n else "")
+    print(f"results:   {results_path}")
     print(f"token log: {usage_path}")
 
 
@@ -150,6 +160,8 @@ _SUMMARY_COLUMNS = [
     "SBERT-Sim",
     "Cost $",
     "$/Query",
+    "LLM s",
+    "LLM s/Q",
     "Results",
 ]
 
@@ -189,12 +201,16 @@ def write_summary_table(
     for r in scored:
         by_cat[r["category"]].append(r["token_f1"])
 
-    total_cost = run_cost(usage_path)
-    # $/Query is total cost over the number of QA actually run — NOT the
-    # attributor's per-query-bucket figure, which would divide by an extra
-    # synthetic "__ingest__" bucket and differ across methods. This keeps
-    # the denominator identical (= len(results)) for baseline / amem / ours.
-    cost_per_q = total_cost / len(results) if results else 0.0
+    total_cost, total_llm_s = run_cost(usage_path)
+    # $/Query and LLM s/Q use the number of QA actually run as the
+    # denominator — NOT the attributor's per-query-bucket figure, which
+    # would divide by an extra synthetic "__ingest__" bucket and differ
+    # across methods. Keeps the denominator identical (= len(results))
+    # for baseline / amem / ours. Both totals include ingest, so a
+    # method with heavy ingest (A-MEM) honestly shows a higher s/Q.
+    n = len(results)
+    cost_per_q = total_cost / n if n else 0.0
+    llm_s_per_q = total_llm_s / n if n else 0.0
 
     def cat_cell(cat: int) -> str:
         vals = by_cat.get(cat)
@@ -219,6 +235,8 @@ def write_summary_table(
         fmt(mean([r.get("sbert_sim") for r in scored])),
         f"${total_cost:.4f}",
         f"${cost_per_q:.4f}",
+        f"{total_llm_s:.1f}",
+        f"{llm_s_per_q:.2f}",
         results_path.name,
     ]
 

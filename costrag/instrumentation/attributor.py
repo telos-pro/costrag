@@ -119,6 +119,9 @@ def summary(
     # all records — so they always match the by_stage breakdown exactly.
     total_tokens = sum(b.tokens_in + b.tokens_out for b in s_budgets.values())
     total_dollars = sum(b.dollars for b in s_budgets.values())
+    # Wall-clock time actually spent inside LLM calls (ms), summed over
+    # all records. StageBudget does not carry latency, so sum it here.
+    total_latency_ms = sum(float(r.get("latency_ms", 0.0)) for r in records)
 
     # by_stage must be a true partition of the total.
     stage_tokens = sum(b.tokens_in + b.tokens_out for b in s_budgets.values())
@@ -142,6 +145,7 @@ def summary(
         "n_queries": n_q,
         "total_tokens": total_tokens,
         "total_dollars": total_dollars,
+        "total_latency_ms": total_latency_ms,
         "tokens_per_query": total_tokens / n_q if n_q else 0.0,
         "dollars_per_query": total_dollars / n_q if n_q else 0.0,
         "dollars_per_resolved": dpr,
