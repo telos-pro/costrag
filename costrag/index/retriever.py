@@ -3,12 +3,13 @@
 With the answerability channel dropped (DESIGN v0.2), both retrieval
 channels — semantic (dense cosine) and keyword (BM25) — are LLM-free.
 There is therefore *no expensive stage to gate*: both channels are
-computed directly over the full candidate set, then combined by
-weakest-link min-fusion. The cascade / ``shortlist_n`` of earlier drafts
-was motivated only by the (now removed) expensive answerability channel;
-``Index.retrieve`` keeps the ``shortlist_n`` parameter for interface
-stability, but it is a no-op at the corpus sizes in this paper (one
-conversation, or one document's RAPTOR tree).
+computed directly over the full candidate set, then merged by
+Peak-Ratio Reciprocal Rank Fusion (``core.score.pr_rrf``). The cascade /
+``shortlist_n`` of earlier drafts was motivated only by the (now
+removed) expensive answerability channel; ``Index.retrieve`` keeps the
+``shortlist_n`` parameter for interface stability, but it is a no-op at
+the corpus sizes in this paper (one conversation, or one document's
+RAPTOR tree).
 
 This module is shared by ``MemoryStore`` (flat note store) and
 ``TreeIndex`` (RAPTOR collapsed tree): both build a list of
@@ -21,7 +22,7 @@ import math
 import re
 from dataclasses import dataclass
 
-from costrag.core.score import min_fusion, normalize_per_query
+from costrag.core.score import normalize_per_query, pr_rrf
 from costrag.core.types import ChannelScore
 
 
@@ -53,23 +54,33 @@ class Candidate:
     kw_tokens: list[str]
 
 
+_PEAK_K = 10  # PR-RRF peak-ratio confidence window
+
+
 def two_channel_retrieve(
     q_embed: list[float],
     q_tokens: list[str],
     candidates: list[Candidate],
     k: int,
 ) -> list[tuple[str, ChannelScore]]:
-    """Score every candidate on both channels, min-fuse, return top-k.
+    """Score every candidate on both channels, fuse via PR-RRF, return top-k.
 
-    Both channels are computed over the *entire* candidate set — there is
-    no semantic prefilter, so a keyword-only-relevant candidate is not
-    silently dropped.
+    Both channels are computed over the *entire* candidate set, then merged
+    by Peak-Ratio Reciprocal Rank Fusion (``score.pr_rrf``): each channel's
+    vote weight is set by the peakedness of its own score distribution, so a
+    flat (low-confidence) channel is automatically down-weighted. This is a
+    rank-based fusion — it is robust to the incommensurate score scales of
+    BM25 (keyword) and cosine similarity (semantic).
+
+    The returned ``ChannelScore`` values are the per-query min-max
+    normalized channel scores — kept for the SGT gate, which calibrates and
+    decides on the score-level ``min_fusion``; the *ordering*, however, is
+    PR-RRF's.
 
     Returns
     -------
     list[(node_id, ChannelScore)]
-        Top-k pairs sorted by min-fusion descending. The ``ChannelScore``
-        values are per-query min-max normalized.
+        Top-k pairs in PR-RRF-fused rank order.
     """
     if not candidates:
         return []
@@ -82,12 +93,24 @@ def two_channel_retrieve(
         for i in range(len(candidates))
     ]
     norm = normalize_per_query(raw)
-    ranked = sorted(
-        zip((c.node_id for c in candidates), norm),
-        key=lambda pair: min_fusion(pair[1]),
-        reverse=True,
+    ids = [c.node_id for c in candidates]
+    score_by_id = dict(zip(ids, norm))
+
+    # One ranked list per channel — PR-RRF measures each channel's
+    # confidence from the peakedness of these distributions.
+    sem_ranking = sorted(zip(ids, sem), key=lambda p: p[1], reverse=True)
+    kw_ranking = sorted(zip(ids, kw), key=lambda p: p[1], reverse=True)
+
+    # peak_k caps the confidence window at the genuinely-relevant head of
+    # each list: BM25's long zero-score tail would otherwise make the
+    # keyword channel look maximally peaked on every query.
+    fused = pr_rrf(
+        [sem_ranking, kw_ranking],
+        K=len(candidates),
+        peak_k=_PEAK_K,
     )
-    return ranked[:k]
+    return [(nid, score_by_id[nid]) for nid, _ in fused[:k]]
+
 
 
 def _bm25_scores(q_tokens: list[str], corpus_tokens: list[list[str]]) -> list[float]:

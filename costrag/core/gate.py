@@ -175,7 +175,14 @@ class ScoreGate:
             planner LLM.
         """
         theta_high, theta_low = thresholds
-        sorted_fused = sorted((min_fusion(cs) for cs in c_t), reverse=True)
+        # ``c_t`` arrives in the retriever's PR-RRF rank order — the exact
+        # frontier the controller carries and will answer from. The gate
+        # reads each candidate's *magnitude* via ``min_fusion`` but never
+        # re-orders the frontier: the ordering is the retriever's, the
+        # thresholding is the gate's. (Earlier the gate re-sorted by
+        # ``min_fusion``, so its "top-k" diverged from the RRF top-k the
+        # controller actually used — gate↔ranker口径错位.)
+        fused = [min_fusion(cs) for cs in c_t]
 
         # R1: cold start — round 1 with no accumulated evidence
         if history.round == 1 and not history.has_evidence:
@@ -185,12 +192,13 @@ class ScoreGate:
                 reason="R1_cold_start",
             )
 
-        # R2: saturation — top-k all above θ_high AND weakest channels agree
-        if len(sorted_fused) >= self.k_topk:
-            kth = sorted_fused[self.k_topk - 1]
-            if kth >= theta_high:
-                top_k = sorted(c_t, key=min_fusion, reverse=True)[: self.k_topk]
-                agreement = _weakest_channel_agreement(top_k)
+        # R2: saturation — the PR-RRF frontier top-k (the candidates the
+        #     controller will actually answer from) are *all* above θ_high
+        #     AND their weakest channels agree.
+        if len(c_t) >= self.k_topk:
+            frontier_topk = list(c_t[: self.k_topk])  # RRF order — no re-sort
+            if min(min_fusion(cs) for cs in frontier_topk) >= theta_high:
+                agreement = _weakest_channel_agreement(frontier_topk)
                 if agreement >= self.weakest_agreement_threshold and history.has_evidence:
                     return GateDecision(
                         decisive=True,
@@ -198,8 +206,8 @@ class ScoreGate:
                         reason=f"R2_saturation_agree={agreement:.2f}",
                     )
 
-        # R3: failure — even the top candidate is below θ_low
-        if sorted_fused and sorted_fused[0] < theta_low:
+        # R3: failure — no candidate anywhere in the frontier clears θ_low
+        if fused and max(fused) < theta_low:
             if history.consecutive_failures >= 1:
                 # second consecutive failure ⇒ abstain
                 return GateDecision(
@@ -216,7 +224,7 @@ class ScoreGate:
         # R4: forced depth — previous round was breadth and produced new
         #     high-score candidates
         if history.last_action == Action.READ_BREADTH:
-            if any(min_fusion(cs) >= theta_high for cs in c_t):
+            if any(f >= theta_high for f in fused):
                 return GateDecision(
                     decisive=True,
                     action=Action.READ_DEPTH,

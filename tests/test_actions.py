@@ -38,7 +38,15 @@ class _FakeIndex(Index):
         return {nid: list(self._links.get(nid, [])) for nid in node_ids}
 
 
-def test_read_breadth_populates_x_and_advances_frontier():
+def test_read_breadth_reads_current_frontier_into_x():
+    """Regression: the bootstrap frontier C_0 must be read into X.
+
+    R1 cold-start fires READ_BREADTH while C_0 is still unread. An earlier
+    draft excluded the current frontier from re-retrieval, so on round 1
+    the top-ranked evidence was never read into X and the generator
+    answered from rank-11+ context only. READ_BREADTH must read the
+    still-unread frontier.
+    """
     idx = _FakeIndex()
     current_c = [("a", ChannelScore(1.0, 1.0))]
     new_c, new_x, new_read = dispatch(
@@ -51,12 +59,29 @@ def test_read_breadth_populates_x_and_advances_frontier():
         scheduler=None,
         merge_obs=_default_merge,
     )
-    # X must be non-empty — the core regression.
-    assert new_x.strip() != ""
-    # The current frontier 'a' must be excluded from the new frontier.
+    # The unread frontier node 'a' must now be read into X — the core fix.
+    assert "alpha text" in new_x
+    assert "a" in new_read
+
+
+def test_read_breadth_advances_past_read_nodes():
+    """A later READ_BREADTH must not re-retrieve or re-read read nodes."""
+    idx = _FakeIndex()
+    new_c, new_x, new_read = dispatch(
+        Action.READ_BREADTH,
+        query="q",
+        index=idx,
+        current_c=[("b", ChannelScore(1.0, 1.0))],
+        read_set={"a"},  # 'a' already read into X
+        accumulated_x="alpha text",
+        scheduler=None,
+        merge_obs=_default_merge,
+    )
+    # 'a' is already read — excluded from re-retrieval, never appended twice.
     assert "a" not in {nid for nid, _ in new_c}
-    # Read set must record what was read.
-    assert new_read and new_read.issubset({"b", "c", "d"})
+    assert new_x.count("alpha text") == 1
+    # The genuinely-unseen nodes are read in.
+    assert "beta text" in new_x
 
 
 def test_read_depth_reads_frontier_then_neighbours():

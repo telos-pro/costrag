@@ -1,14 +1,16 @@
 """Head-to-head method comparison on LoCoMo.
 
-Runs three QA methods under one protocol, one metric set, and one cost
+Runs four QA methods under one protocol, one metric set, and one cost
 accounting, appending one ``runs/summary_table.md`` row per method:
 
-* ``baseline`` — naive RAG (flat dense top-k + single generation).
-* ``amem``     — A-MEM agentic memory (vendored from ``references/A-mem``).
-* ``ours``     — the full CostRAG TAME controller pipeline.
+* ``naive-rag``  — pure dense (embedding-only) top-k retrieval + generation.
+* ``hybrid-rag`` — CostRAG's two-channel (semantic+keyword) retriever, no
+  controller — the controller ablation of "ours".
+* ``amem``       — A-MEM agentic memory (vendored from ``references/A-mem``).
+* ``ours``       — the full CostRAG TAME controller pipeline.
 
 Every method's LLM calls go through the instrumented ``OpenAIClient`` /
-``TokenLog``, so absolute tokens and dollars are directly comparable.
+``TokenLog``, so absolute tokens, dollars and latency are comparable.
 
 Cheap smoke (a few cents on gpt-4o-mini)::
 
@@ -21,22 +23,24 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from costrag.backends.embedder import SentenceTransformerEmbedder
 from costrag.backends.openai_client import OpenAIClient
 from costrag.baselines.amem_adapter import AMem
-from costrag.baselines.naive_rag import NaiveRAG
+from costrag.baselines.rag import DenseRAG, HybridRAG
 from costrag.controller.loop import TAMEController
 from costrag.core.gate import ScoreGate
 from costrag.core.lifecycle import MaterializationScheduler
+from costrag.data.eval import bert_f1
 from costrag.data.locomo_loader import load_locomo
 from costrag.experiments import _replay_common as common
 from costrag.index.memory import MemoryStore
 from costrag.instrumentation.stage_tag import query_context
 from costrag.instrumentation.token_log import TokenLog
 
-_METHODS = ("baseline", "amem", "ours")
+_METHODS = ("naive-rag", "hybrid-rag", "amem", "ours")
 
 
 class _OursRunner:
@@ -71,8 +75,12 @@ def _ingest_memory_store(conv, embedder, llm, turn_limit) -> MemoryStore:
 
 def _build_runner(method: str, conv, llm, embedder, args):
     """Build the per-conversation runner for one method (already ingested)."""
-    if method == "baseline":
-        runner = NaiveRAG(llm, embedder, top_k=args.top_k)
+    if method == "naive-rag":
+        runner = DenseRAG(llm, embedder, top_k=args.top_k)
+        runner.ingest(conv, args.turn_limit)
+        return runner
+    if method == "hybrid-rag":
+        runner = HybridRAG(llm, embedder, top_k=args.top_k)
         runner.ingest(conv, args.turn_limit)
         return runner
     if method == "amem":
@@ -93,11 +101,20 @@ def _build_runner(method: str, conv, llm, embedder, args):
     raise ValueError(f"unknown method: {method!r}")
 
 
-def _run_one_method(method, conversations, args, embedder, out_dir, stamp):
-    """Run one method over the LoCoMo subset. Returns (results, rp, up)."""
+def _run_one_method(method, conversations, args, out_dir, stamp):
+    """Run one method over the LoCoMo subset. Returns (results, rp, up).
+
+    Self-contained so it is safe to run concurrently with the other
+    methods: it builds its own ``TokenLog``, ``OpenAIClient`` and scoring
+    ``Embedder``. Stage tags / query ids are thread-local, so concurrent
+    methods never clobber each other's instrumentation.
+    """
     token_log = TokenLog(out_dir / f"usage-{method}-{stamp}.jsonl")
     results_path = out_dir / f"results-{method}-{stamp}.jsonl"
     llm = OpenAIClient(model=args.model, token_log=token_log)
+    # Per-method embedder for metric scoring — avoids sharing one
+    # SentenceTransformer across threads.
+    embedder = SentenceTransformerEmbedder(args.embed_model)
 
     results: list[dict] = []
     with open(results_path, "w", encoding="utf-8") as rf:
@@ -140,7 +157,7 @@ def _run_one_method(method, conversations, args, embedder, out_dir, stamp):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="LoCoMo 3-method comparison (CostRAG)")
+    ap = argparse.ArgumentParser(description="LoCoMo 4-method comparison (CostRAG)")
     ap.add_argument("--dataset", default=None, help="LoCoMo JSON (default: bundled locomo10)")
     ap.add_argument("--model", default="gpt-4o-mini", help="LLM model for all stages")
     ap.add_argument("--embed-model", default="all-MiniLM-L6-v2")
@@ -148,11 +165,17 @@ def main() -> None:
     ap.add_argument("--turn-limit", type=int, default=None, help="max turns / conversation")
     ap.add_argument("--qa-limit", type=int, default=None, help="max QA / conversation")
     ap.add_argument("--l-max", type=int, default=3, help="controller loop budget (ours)")
-    ap.add_argument("--top-k", type=int, default=10, help="retrieval top-k (baseline/amem)")
+    ap.add_argument("--top-k", type=int, default=10, help="retrieval top-k (rag/amem)")
     ap.add_argument(
         "--methods",
         default=",".join(_METHODS),
-        help="comma-separated subset of: baseline,amem,ours",
+        help="comma-separated subset of: naive-rag,hybrid-rag,amem,ours",
+    )
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=0,
+        help="parallel methods (0 = one per method; 1 = sequential)",
     )
     ap.add_argument("--out", default="runs/compare")
     args = ap.parse_args()
@@ -167,18 +190,39 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
 
-    # One shared embedder for metric scoring (A-MEM builds its own internally).
-    embedder = SentenceTransformerEmbedder(args.embed_model)
-
     conversations = load_locomo(args.dataset)
     if args.limit is not None:
         conversations = conversations[: args.limit]
 
+    # Pre-warm the BERTScore model once, single-threaded: bert_f1 lazily
+    # initialises a process-global scorer, which would otherwise race
+    # across worker threads.
+    bert_f1("warm", ["up"])
+
+    # Methods are independent (own TokenLog / client / embedder; thread-
+    # local stage tags) — run them concurrently. The bottleneck is LLM
+    # API wait time, so the wall time collapses to ~the slowest method.
+    workers = args.workers if args.workers > 0 else len(methods)
+    runs: dict[str, tuple] = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {
+            pool.submit(_run_one_method, m, conversations, args, out_dir, stamp): m
+            for m in methods
+        }
+        for fut in as_completed(futures):
+            m = futures[fut]
+            try:
+                runs[m] = fut.result()
+                print(f"[{m}] done.")
+            except Exception as exc:  # one method failing must not sink the rest
+                print(f"[{m}] FAILED: {exc!r}")
+
+    # Report + append summary rows in a deterministic method order.
     table_path: Path | None = None
     for method in methods:
-        results, rp, up = _run_one_method(
-            method, conversations, args, embedder, out_dir, stamp
-        )
+        if method not in runs:
+            continue
+        results, rp, up = runs[method]
         common.report(results, rp, up, method=method)
         table_path = common.write_summary_table(
             results,

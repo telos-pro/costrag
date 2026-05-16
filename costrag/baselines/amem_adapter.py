@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from costrag.backends.base import LLMClient
 from costrag.baselines._amem_vendored import AgenticMemorySystem, BaseLLMController
-from costrag.baselines.naive_rag import GEN_PROMPT
+from costrag.baselines.rag import GEN_PROMPT
 from costrag.data.types import Conversation
 from costrag.instrumentation.stage_tag import query_context, stage_tag
 

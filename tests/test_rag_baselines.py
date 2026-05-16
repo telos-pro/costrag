@@ -1,12 +1,18 @@
-"""Unit tests for the naive-RAG baseline (offline, MockLLMClient)."""
+"""Unit tests for the plain-RAG baselines (offline, MockLLMClient).
+
+* DenseRAG  (``naive-rag``)  — pure semantic retrieval.
+* HybridRAG (``hybrid-rag``) — two-channel retrieval, controller ablation.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from costrag.backends.base import MockLLMClient
 from costrag.backends.embedder import Embedder
-from costrag.baselines.naive_rag import NaiveRAG
+from costrag.baselines.rag import DenseRAG, HybridRAG
 from costrag.data.types import Conversation, ConvTurn, QAItem
 from costrag.instrumentation.attributor import load
 from costrag.instrumentation.stage_tag import query_context
@@ -24,8 +30,7 @@ class FakeEmbedder(Embedder):
             v = [0.0] * self.dim
             for tok in t.lower().split():
                 v[hash(tok) % self.dim] += 1.0
-            # avoid an all-zero vector (cosine would divide by zero)
-            if not any(v):
+            if not any(v):  # avoid an all-zero vector (cosine / 0)
                 v[0] = 1.0
             out.append(v)
         return out
@@ -46,18 +51,20 @@ def _conv(n_turns: int) -> Conversation:
     return Conversation(conv_id="c0", turns=turns, qa=qa)
 
 
-def test_naive_rag_ingest_no_llm_calls(tmp_path: Path):
-    """enable_metadata=False ingest must issue zero LLM calls."""
+@pytest.mark.parametrize("cls", [DenseRAG, HybridRAG])
+def test_rag_ingest_no_llm_calls(tmp_path: Path, cls):
+    """Embed-only ingest must issue zero LLM calls for both RAG baselines."""
     log = TokenLog(tmp_path / "u.jsonl")
-    rag = NaiveRAG(MockLLMClient(token_log=log), FakeEmbedder())
+    rag = cls(MockLLMClient(token_log=log), FakeEmbedder())
     rag.ingest(_conv(4))
     log.close()
     assert load(tmp_path / "u.jsonl") == []
 
 
-def test_naive_rag_answer_logs_one_generator_call(tmp_path: Path):
+@pytest.mark.parametrize("cls", [DenseRAG, HybridRAG])
+def test_rag_answer_logs_one_generator_call(tmp_path: Path, cls):
     log = TokenLog(tmp_path / "u.jsonl")
-    rag = NaiveRAG(MockLLMClient(token_log=log), FakeEmbedder())
+    rag = cls(MockLLMClient(token_log=log), FakeEmbedder())
     rag.ingest(_conv(4))
     with query_context("c0_q0"):
         out = rag.answer("what is topic 1?", "c0_q0")
@@ -72,11 +79,17 @@ def test_naive_rag_answer_logs_one_generator_call(tmp_path: Path):
     assert records[0]["query_id"] == "c0_q0"
 
 
-def test_naive_rag_respects_top_k(tmp_path: Path):
+@pytest.mark.parametrize("cls", [DenseRAG, HybridRAG])
+def test_rag_respects_top_k(tmp_path: Path, cls):
     log = TokenLog(tmp_path / "u.jsonl")
-    rag = NaiveRAG(MockLLMClient(token_log=log), FakeEmbedder(), top_k=3)
+    rag = cls(MockLLMClient(token_log=log), FakeEmbedder(), top_k=3)
     rag.ingest(_conv(10))
     with query_context("c0_q0"):
         out = rag.answer("topic 1", "c0_q0")
     log.close()
     assert len(out["retrieved_ids"]) == 3
+
+
+def test_dense_and_hybrid_have_distinct_names():
+    assert DenseRAG.name == "naive-rag"
+    assert HybridRAG.name == "hybrid-rag"

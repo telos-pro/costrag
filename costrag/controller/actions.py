@@ -7,9 +7,9 @@ instrumented independently.
 Evidence-flow contract (the generator only ever sees the accumulated
 context ``X``, so every iterative action must contribute to it):
 
-* ``READ_BREADTH`` — re-retrieve fresh candidates, excluding everything
-  already seen (read nodes *and* the current frontier); read the top-``m``
-  of the new frontier into ``X``; advance the frontier. *Read widely.*
+* ``READ_BREADTH`` — re-retrieve fresh candidates, excluding only nodes
+  already read into ``X`` (not the still-unread current frontier); read
+  the entire new frontier into ``X``; advance the frontier. *Read widely.*
 * ``READ_DEPTH`` — read the current frontier nodes' own text into ``X``,
   then follow their links and read the neighbours too. *Read deeply.*
 """
@@ -65,17 +65,19 @@ def dispatch(
         New ``(C_t, X_t, R_t)``.
     """
     if action == Action.READ_BREADTH:
-        # Re-retrieve, excluding everything already seen — read nodes AND
-        # the current frontier — so breadth genuinely advances.
-        exclude_b = set(read_set) | {nid for nid, _ in current_c}
+        # Re-retrieve, excluding only nodes already read into X — NOT the
+        # current frontier. On round 1 the bootstrap frontier C_0 is still
+        # unread; excluding it here (as earlier drafts did) dropped the
+        # top-ranked evidence from X entirely — the generator never saw the
+        # best candidates. Because every node read this round joins
+        # read_set, a later READ_BREADTH still genuinely advances past
+        # whatever the previous one consumed.
         with stage_tag("retrieval_breadth"):
             new_c = index.retrieve(
-                query=query, k=k, exclude=exclude_b, scheduler=scheduler
+                query=query, k=k, exclude=set(read_set), scheduler=scheduler
             )
-        # Read the ENTIRE new frontier into X. Reading only the top-m left
-        # the tail (positions m..k) unread, and a subsequent READ_BREADTH
-        # would exclude those node IDs as "already on the frontier" —
-        # permanently losing that evidence. Read it all, like READ_DEPTH.
+        # Read the ENTIRE new frontier into X (consistent with READ_DEPTH),
+        # so no retrieved tail node is silently excluded on a later round.
         new_ids = [nid for nid, _ in new_c if nid not in read_set]
         pieces = [index.get_text(nid) for nid in new_ids]
         new_x = merge_obs(accumulated_x, "\n".join(p for p in pieces if p))

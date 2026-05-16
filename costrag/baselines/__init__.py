@@ -1,8 +1,11 @@
 """Baseline / reference QA methods for the head-to-head comparison.
 
-* ``naive_rag.NaiveRAG`` — flat dense top-k retrieval + single generation.
-* ``amem_adapter.AMem``  — the agentic-memory method from ``references/A-mem``.
+* ``rag.DenseRAG``   (``naive-rag``)  — pure dense retrieval + generation.
+* ``rag.HybridRAG``  (``hybrid-rag``) — CostRAG two-channel retriever,
+  no controller (the controller ablation of "ours").
+* ``amem_adapter.AMem`` (``amem``)    — the agentic-memory method from
+  ``references/A-mem``.
 
-Both route every LLM call through CostRAG's instrumented ``LLMClient`` so
-their absolute token / dollar cost is comparable with "ours".
+All route every LLM call through CostRAG's instrumented ``LLMClient`` so
+their absolute token / dollar / latency cost is comparable with "ours".
 """
