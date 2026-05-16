@@ -1,32 +1,92 @@
-"""LoCoMo dataset loader (stub).
+"""LoCoMo loader — ported from ``references/A-mem/load_dataset.py``.
 
-LoCoMo (``locomo10`` subset) consists of long-conversation dialogues
-plus a per-dialogue QA bank with five categories: multi-hop, temporal,
-open-domain, single-hop, adversarial.
+LoCoMo (``locomo10``) is a set of long, multi-session dialogues, each
+with a QA bank of five categories: 1 multi-hop, 2 temporal, 3 open-domain,
+4 single-hop, 5 adversarial. Category-5 questions use ``adversarial_answer``
+as the gold answer.
 
-Full implementation:
-
-* ``load_turns(path)`` — yield ``(turn_id, text, time, speaker)`` for
-  ingestion into ``MemoryStore``.
-* ``load_queries(path, n_balanced=150)`` — yield ``(query_id, text,
-  gold_answers, category)`` for evaluation; ``n_balanced=150`` matches
-  the existing paper's experimental protocol.
-
-Stubbed here; Week 2 implementation reuses any existing thesis-code
-loader.
+``load_locomo`` returns one :class:`Conversation` per dialogue, with
+turns flattened in session order; ``ConvTurn.memory_text()`` is the
+string ingested into the memory store.
 """
 
 from __future__ import annotations
 
-from typing import Iterator
+import json
+from pathlib import Path
+from typing import Optional, Union
+
+from costrag.data.types import Conversation, ConvTurn, QAItem
+
+# The locomo10 dataset shipped with the A-MEM reference repo.
+_DEFAULT_PATH = (
+    Path(__file__).resolve().parents[3]
+    / "references"
+    / "A-mem"
+    / "data"
+    / "locomo10.json"
+)
 
 
-def load_turns(path: str) -> Iterator[tuple[str, str, float, str]]:
-    raise NotImplementedError("load_turns — implement in Week 2")
+def _parse_turns(conv_data: dict) -> list[ConvTurn]:
+    """Flatten all sessions of one conversation into ordered turns."""
+    session_ids = sorted(
+        int(k.split("_")[1])
+        for k, v in conv_data.items()
+        if k.startswith("session_")
+        and not k.endswith("date_time")
+        and isinstance(v, list)
+    )
+    turns: list[ConvTurn] = []
+    for sid in session_ids:
+        date_time = conv_data.get(f"session_{sid}_date_time", "")
+        for turn in conv_data.get(f"session_{sid}", []):
+            text = turn.get("text", "")
+            if "blip_caption" in turn:  # image turn — fold caption into text
+                caption = f"[Image: {turn['blip_caption']}]"
+                text = f"{caption} {text}".strip()
+            turns.append(
+                ConvTurn(
+                    speaker=turn.get("speaker", ""),
+                    text=text,
+                    session_id=sid,
+                    date_time=date_time,
+                    dia_id=turn.get("dia_id", ""),
+                )
+            )
+    return turns
 
 
-def load_queries(
-    path: str,
-    n_balanced: int = 150,
-) -> Iterator[tuple[str, str, list[str], str]]:
-    raise NotImplementedError("load_queries — implement in Week 2")
+def load_locomo(path: Optional[Union[str, Path]] = None) -> list[Conversation]:
+    """Load LoCoMo conversations with their QA banks.
+
+    Parameters
+    ----------
+    path : dataset JSON path; defaults to the locomo10 file in
+           ``references/A-mem/data``.
+    """
+    path = Path(path) if path else _DEFAULT_PATH
+    if not path.exists():
+        raise FileNotFoundError(f"LoCoMo dataset not found at {path}")
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    conversations: list[Conversation] = []
+    for idx, sample in enumerate(data):
+        conv_id = str(idx)
+        turns = _parse_turns(sample["conversation"])
+        qa: list[QAItem] = []
+        for qi, q in enumerate(sample.get("qa", [])):
+            category = int(q.get("category", 0) or 0)
+            gold = q.get("adversarial_answer") if category == 5 else q.get("answer")
+            qa.append(
+                QAItem(
+                    qa_id=f"{conv_id}_q{qi}",
+                    question=q["question"],
+                    answer="" if gold is None else str(gold),
+                    category=category,
+                    evidence=list(q.get("evidence", []) or []),
+                )
+            )
+        conversations.append(Conversation(conv_id=conv_id, turns=turns, qa=qa))
+    return conversations

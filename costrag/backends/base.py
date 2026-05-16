@@ -17,16 +17,14 @@ The two invariants enforced by this design:
 * **Every call carries a stage tag.** If none is active, the tag is
   ``"untagged"`` — but this should never happen in production code.
 
-Subclasses additionally implement convenience methods used by ADM:
+Subclasses additionally provide convenience methods:
 
-* ``generate_questions(text, n)`` — hypothetical question generation
-* ``embed_batch(texts)`` — batch embedding
-* ``judge_links(text, candidates)`` — link relation judgment
-* ``choose_action(state)`` — planner action selection
+* ``judge_links(text, candidates)`` — link relation judgment (ADM)
 * ``generate(query, context)`` — final answer generation
+* ``choose_action(state)`` — planner action selection (optional)
 
-Concrete implementations are in ``openai_client.py``, ``deepseek_client.py``,
-etc. A mock implementation suitable for tests is in this same module.
+Concrete implementations are in ``openai_client.py`` etc. A mock
+implementation suitable for tests is in this same module.
 """
 
 from __future__ import annotations
@@ -122,21 +120,6 @@ class LLMClient(abc.ABC):
     # Convenience methods — concrete by default, override for efficiency
     # ------------------------------------------------------------------
 
-    def generate_questions(self, text: str, n: int = 5) -> list[str]:
-        """Generate ``n`` hypothetical questions for a node's text.
-
-        Used by ADM tree-node materialization. Default implementation
-        uses a simple prompt; subclasses may override.
-        """
-        prompt = (
-            f"Generate {n} diverse questions that the following passage "
-            f"can answer. One question per line, no numbering.\n\n"
-            f"PASSAGE:\n{text}\n\nQUESTIONS:"
-        )
-        completion = self.call(prompt, max_tokens=256)
-        lines = [l.strip("- •.").strip() for l in completion.split("\n") if l.strip()]
-        return lines[:n]
-
     def judge_links(
         self,
         text: str,
@@ -154,7 +137,7 @@ class LLMClient(abc.ABC):
             "unrelated}. Respond in JSON: {\"0\": \"...\", \"1\": \"...\", ...}\n\n"
             f"SOURCE:\n{text}\n\nCANDIDATES:\n{cands}\n\nJSON:"
         )
-        completion = self.call(prompt, max_tokens=256)
+        completion = self.call(prompt, max_tokens=256, json_mode=True)
         try:
             return json.loads(completion)
         except json.JSONDecodeError:
@@ -177,12 +160,6 @@ class LLMClient(abc.ABC):
             f"CONTEXT:\n{context}\n\nQUESTION: {query}\n\nANSWER:"
         )
         return self.call(prompt, max_tokens=512)
-
-    def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        """Batch embedding. Subclasses must override if they support it."""
-        raise NotImplementedError(
-            "embed_batch must be implemented (use a dedicated embedder client)"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -217,10 +194,6 @@ class MockLLMClient(LLMClient):
             response = "mock_response"
         tout = max(1, len(response) // 4)
         return response, Usage(prompt_tokens=tin, completion_tokens=tout)
-
-    def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        # Deterministic pseudo-embeddings for tests
-        return [[float(len(t) % 13), float(len(t) % 7), 0.1] for t in texts]
 
     def choose_action(self, state: dict) -> str:
         return "read_breadth"

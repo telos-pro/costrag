@@ -78,7 +78,7 @@ def two_channel_retrieve(
     kw = _bm25_scores(q_tokens, [c.kw_tokens for c in candidates])
 
     raw = [
-        ChannelScore(s_sem=sem[i], s_kw=kw[i], s_ans=None)
+        ChannelScore(s_sem=sem[i], s_kw=kw[i])
         for i in range(len(candidates))
     ]
     norm = normalize_per_query(raw)

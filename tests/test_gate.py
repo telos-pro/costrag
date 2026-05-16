@@ -15,8 +15,7 @@ def gate() -> ScoreGate:
 
 def _score(min_value: float) -> ChannelScore:
     """Helper: produce a score whose min-fusion is the given value."""
-    return ChannelScore(s_sem=min_value, s_kw=min_value + 0.05,
-                        s_ans=min_value + 0.10)
+    return ChannelScore(s_sem=min_value, s_kw=min_value + 0.05)
 
 
 class TestCalibrate:

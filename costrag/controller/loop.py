@@ -71,6 +71,8 @@ class TAMEController:
         gate: ScoreGate,
         scheduler: MaterializationScheduler,
         l_max: int = 3,
+        k: int = 10,
+        shortlist_n: int = 100,
     ) -> None:
         self.index = index
         self.planner = Planner(planner_llm)
@@ -78,6 +80,8 @@ class TAMEController:
         self.gate = gate
         self.scheduler = scheduler
         self.l_max = l_max
+        self.k = k
+        self.shortlist_n = shortlist_n
 
     # ------------------------------------------------------------------
     # Main entry point
@@ -91,13 +95,17 @@ class TAMEController:
     def _answer_inner(self, query: str, query_id: str) -> dict:
         traj = Trajectory(query=query, query_id=query_id)
 
-        # 1. Initial retrieval
+        # 1. Initial retrieval — retrieve a wide pool. Its top-k is the
+        #    frontier C_0; the whole shortlist is the calibration pool.
         with stage_tag("retrieval_bootstrap"):
-            c_t = self.index.retrieve(query, scheduler=self.scheduler)
+            c_full = self.index.retrieve(
+                query, k=self.shortlist_n, scheduler=self.scheduler
+            )
 
-        # 2. Threshold calibration (per query, from C_0)
-        c0_scores = [s for _, s in c_t]
-        thresholds = self.gate.calibrate(c0_scores)
+        # 2. Threshold calibration — from the size-N shortlist, not the
+        #    size-k frontier (review fix R-1; see DESIGN §3.4).
+        thresholds = self.gate.calibrate([s for _, s in c_full])
+        c_t = c_full[: self.k]
 
         # 3. State init
         x_t: str = ""
@@ -110,19 +118,16 @@ class TAMEController:
             history.round = t
             history.has_evidence = bool(x_t)
 
-            decision = self.gate.decide(c0_scores=[s for _, s in c_t],
-                                        c_t=[s for _, s in c_t],
-                                        history=history,
-                                        thresholds=thresholds) if False else \
-                       self.gate.decide([s for _, s in c_t], history, thresholds)
+            decision = self.gate.decide(
+                [s for _, s in c_t], history, thresholds
+            )
             planner_invoked = False
             if decision.decisive:
                 action = decision.action  # type: ignore[assignment]
             else:
                 planner_invoked = True
                 frontier_summary = "\n".join(
-                    f"{nid}: sem={cs.s_sem:.2f} kw={cs.s_kw:.2f} "
-                    f"ans={'-' if cs.s_ans is None else f'{cs.s_ans:.2f}'}"
+                    f"{nid}: sem={cs.s_sem:.2f} kw={cs.s_kw:.2f}"
                     for nid, cs in c_t[:5]
                 )
                 action = self.planner.choose(

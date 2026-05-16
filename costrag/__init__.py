@@ -2,14 +2,14 @@
 
 Two core mechanisms:
 
-* **SGT** (Score-Gated Termination): the tri-channel (or 2-channel) min-fusion score
+* **SGT** (Score-Gated Termination): the two-channel min-fusion score
   distribution gates planner-LLM invocation. Deterministic rules eliminate calls in
   saturation, failure, and forced-action states; only ambiguous states reach the
   planner LLM.
 
-* **ADM** (Access-Driven Materialization): expensive write-side LLM calls (metadata,
-  link relations, hypothetical questions) are deferred until the corresponding node
-  is actually retrieved (`hit_count >= k_mat`) or selected for depth-following.
+* **ADM** (Access-Driven Materialization): the expensive write-side LLM call
+  (A-MEM link-relation judgment) is deferred until the corresponding note is
+  selected for depth-following (`READ_DEPTH`).
 
 See ``DESIGN.md`` at the project root for the full design rationale.
 """

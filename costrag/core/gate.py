@@ -1,6 +1,6 @@
 """Score-Gated Termination (SGT).
 
-The ``ScoreGate`` examines the tri-channel (or 2-channel) min-fusion score
+The ``ScoreGate`` examines the two-channel min-fusion score
 distribution of the current candidate frontier and decides whether the
 controller's next action is **obvious without invoking the planner LLM**.
 
@@ -80,15 +80,17 @@ class ScoreGate:
         self.weakest_agreement_threshold = weakest_agreement_threshold
 
     # ------------------------------------------------------------------
-    # Threshold calibration (per-query, from C_0)
+    # Threshold calibration (per-query, from the retrieval shortlist)
     # ------------------------------------------------------------------
 
     def calibrate(self, c0_scores: Sequence[ChannelScore]) -> tuple[float, float]:
-        """Compute (θ_high, θ_low) from the initial candidate pool.
+        """Compute (θ_high, θ_low) from the retrieval shortlist.
 
-        The thresholds are mean ± α·std of the min-fusion scores. This
-        is per-query, so the gate adapts to each query's difficulty
-        distribution without per-corpus tuning.
+        The thresholds are mean ± α·std of the min-fusion scores. The
+        controller passes the size-N shortlist (not the size-k frontier)
+        so the saturation/failure rules are reachable — review fix R-1,
+        DESIGN §3.4. Per-query, so the gate adapts to each query's
+        difficulty distribution without per-corpus tuning.
         """
         if not c0_scores:
             # Degenerate case: no candidates. Return permissive thresholds

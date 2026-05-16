@@ -5,13 +5,16 @@ the canonical place to look at the data model.
 
 Design notes
 ------------
-* ``TreeNode`` and ``MemoryNote`` both carry a ``state`` field that drives
-  ADM (Access-Driven Materialization). Lazy fields are typed as ``Optional``
-  and remain ``None`` until materialization.
-* ``ChannelScore`` carries the per-candidate scores from all admissible
-  channels. Min-fusion is implemented in ``costrag.core.score``.
-* ``GateDecision`` records the output of ``ScoreGate.decide()``; the
-  ``reason`` field is a string tag like ``"R2_saturation"`` for audit.
+* CostRAG is a **two-channel** system (DESIGN v0.2): retrieval fuses a
+  semantic and a keyword channel. There is no answerability channel.
+* ``MemoryNote.links`` is the single lazy field driving ADM: ``None``
+  while ``LIGHTWEIGHT``, a ``{candidate_id: relation}`` dict once the
+  link judge runs on the first ``READ_DEPTH`` access. Tree nodes have no
+  lazy field — ADM acts only on the memory scenario (DESIGN §4.2).
+* ``ChannelScore`` carries the two per-candidate channel scores; fusion
+  is implemented in ``costrag.core.score``.
+* ``GateDecision`` records the output of ``ScoreGate.decide()``; ``reason``
+  is an audit tag like ``"R2_saturation"``.
 """
 
 from __future__ import annotations
@@ -22,15 +25,14 @@ from typing import Optional
 
 
 # ---------------------------------------------------------------------------
-# Lifecycle states (ADM)
+# Lifecycle state (ADM)
 # ---------------------------------------------------------------------------
 
 
 class NodeState(str, Enum):
-    """Lifecycle state of any retrievable unit (tree node or memory note).
+    """Lifecycle state of a memory note.
 
-    Transition is one-way: LIGHTWEIGHT → MATERIALIZED. Reversal is not
-    supported in this version; future work may add LRU-style eviction.
+    Transition is one-way: LIGHTWEIGHT → MATERIALIZED (links judged).
     """
 
     LIGHTWEIGHT = "lightweight"
@@ -46,23 +48,17 @@ class NodeState(str, Enum):
 class TreeNode:
     """A node in the Hybrid RAPTOR tree.
 
-    Eager fields are populated at build time; lazy fields are filled by
-    ``MaterializationScheduler`` on the ``k_mat``-th retrieval hit.
+    All fields are populated at build time. With the answerability channel
+    dropped, tree nodes carry no lazy field (DESIGN §4.2).
 
     Attributes
     ----------
-    id          : Unique node identifier (UUID or path-style).
-    text        : The summary (internal node) or chunk (leaf) content.
-    embedding   : Dense embedding of ``text``.
-    keywords    : BM25-style salient terms (computed without LLM).
-    level       : Tree level; 0 is leaf, higher is more abstract.
-    children    : IDs of child nodes.
-    state       : Current lifecycle state.
-    questions   : Hypothetical questions Q_v (None if LIGHTWEIGHT or
-                  ablated channels).
-    question_embeds : Per-question embeddings; co-allocated with questions.
-    hit_count   : Number of times this node has appeared in a retrieval
-                  shortlist. Used by ADM.
+    id        : Unique node identifier.
+    text      : The summary (internal node) or chunk (leaf) content.
+    embedding : Dense embedding of ``text``.
+    keywords  : Salient terms for the keyword channel (no LLM).
+    level     : Tree level; 0 is leaf, higher is more abstract.
+    children  : IDs of child nodes.
     """
 
     id: str
@@ -71,10 +67,6 @@ class TreeNode:
     keywords: list[str]
     level: int
     children: list[str] = field(default_factory=list)
-    state: NodeState = NodeState.LIGHTWEIGHT
-    questions: Optional[list[str]] = None
-    question_embeds: Optional[list[list[float]]] = None
-    hit_count: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -84,28 +76,25 @@ class TreeNode:
 
 @dataclass
 class MemoryNote:
-    """A long-term memory note (one per conversation turn or document chunk).
+    """A long-term memory note (one per conversation turn).
 
     Eager fields are populated on write; ``links`` is materialized lazily
-    when the controller selects this note for ``READ_DEPTH``.
+    when the controller selects this note for ``READ_DEPTH`` (ADM).
 
     Attributes
     ----------
-    id            : Note identifier.
-    text          : The original turn text or extracted span.
-    time          : Unix timestamp of the originating turn.
-    embedding     : Dense embedding of (text || metadata).
-    keywords      : Salient terms (computed without LLM).
-    metadata      : Dict of {keywords, context_summary, tags, ...} from
-                    LLM extraction. May be empty in informativeness-gated
-                    mode for low-info turns.
-    state         : Current lifecycle state.
-    candidates    : Cosine top-k candidate IDs (link candidates, eagerly
-                    computed but not LLM-judged).
-    links         : LIGHTWEIGHT: None. MATERIALIZED: dict mapping
-                    candidate_id → relation_type (e.g. "elaborates_on",
-                    "contradicts").
-    hit_count     : Retrieval hit counter.
+    id         : Note identifier.
+    text       : The original turn text.
+    time       : Timestamp of the originating turn.
+    embedding  : Dense embedding of (text || metadata).
+    keywords   : Salient terms (no LLM).
+    metadata   : Dict of {keywords, context, tags} from LLM extraction;
+                 may be empty for low-information turns.
+    state      : Current lifecycle state.
+    candidates : Cosine top-k link-candidate IDs (eagerly computed, not
+                 LLM-judged).
+    links      : LIGHTWEIGHT → None. MATERIALIZED → {candidate_id:
+                 relation_type}.
     """
 
     id: str
@@ -117,7 +106,6 @@ class MemoryNote:
     state: NodeState = NodeState.LIGHTWEIGHT
     candidates: list[str] = field(default_factory=list)
     links: Optional[dict[str, str]] = None
-    hit_count: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -127,38 +115,19 @@ class MemoryNote:
 
 @dataclass
 class ChannelScore:
-    """Per-candidate score from each retrieval channel.
-
-    The ``s_ans`` field is optional because (a) the answerability channel
-    may be ablated entirely (E1 result), and (b) it may be temporarily
-    proxied by ``s_sem`` for LIGHTWEIGHT nodes.
+    """Per-candidate two-channel retrieval scores.
 
     Attributes
     ----------
-    s_sem    : Semantic (dense) similarity.
-    s_kw     : Keyword (BM25-style) overlap.
-    s_ans    : Answerability score (max over hypothetical-question
-               embeddings). None if channel ablated.
-    is_proxy : True when s_ans was filled in by proxying from s_sem
-               because the node was LIGHTWEIGHT.
+    s_sem : Semantic (dense) similarity.
+    s_kw  : Keyword (BM25-style) overlap.
+
+    Fusion (``min_fusion`` / ``softmin_fusion``) and per-query
+    normalization are in ``costrag.core.score``.
     """
 
     s_sem: float
     s_kw: float
-    s_ans: Optional[float] = None
-    is_proxy: bool = False
-
-    def channels_present(self) -> list[float]:
-        """Return the list of channels that contribute to fusion.
-
-        A proxied answerability channel does NOT contribute to min-fusion
-        — we treat it as absent, degrading gracefully to 2-channel for
-        that candidate.
-        """
-        out = [self.s_sem, self.s_kw]
-        if self.s_ans is not None and not self.is_proxy:
-            out.append(self.s_ans)
-        return out
 
 
 # ---------------------------------------------------------------------------
@@ -169,15 +138,10 @@ class ChannelScore:
 class Action(str, Enum):
     """The TAME controller's action set.
 
-    Notes
-    -----
-    * ``READ_BREADTH`` re-runs retrieval over the index, excluding already-
-      read nodes.
-    * ``READ_DEPTH`` follows links from current frontier; this is the
-      trigger for ADM's link materialization.
+    * ``READ_BREADTH`` re-runs retrieval and reads new candidates into X.
+    * ``READ_DEPTH`` reads the frontier and follows links (ADM trigger).
     * ``FINAL_ANSWER`` terminates and invokes the generator.
-    * ``ABSTAIN`` is a soft failure mode — terminates with an explicit
-      "insufficient evidence" answer.
+    * ``ABSTAIN`` terminates with an explicit "insufficient evidence".
     """
 
     READ_BREADTH = "read_breadth"
@@ -196,15 +160,14 @@ class GateDecision:
     """Output of ``ScoreGate.decide()``.
 
     ``decisive=True`` means the gate selected an action without consulting
-    the planner LLM. ``decisive=False`` means the gate's rules R1–R4 did
-    not fire and the controller must invoke the planner.
+    the planner LLM. ``decisive=False`` means rules R1–R4 did not fire and
+    the controller must invoke the planner.
 
     Attributes
     ----------
     decisive : Whether the gate selected an action.
     action   : The selected action (None if decisive=False).
-    reason   : Audit tag identifying which rule fired (e.g. "R2_saturation",
-               "R5_ambiguous").
+    reason   : Audit tag identifying which rule fired.
     """
 
     decisive: bool

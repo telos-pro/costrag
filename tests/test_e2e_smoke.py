@@ -69,9 +69,9 @@ def test_score_gate_decisions_in_isolation():
 
     # C_0 has variance; thresholds will be mean ± 1*std
     c0 = [
-        ChannelScore(s_sem=0.1, s_kw=0.1, s_ans=0.1),
-        ChannelScore(s_sem=0.5, s_kw=0.5, s_ans=0.5),
-        ChannelScore(s_sem=0.9, s_kw=0.9, s_ans=0.9),
+        ChannelScore(s_sem=0.1, s_kw=0.1),
+        ChannelScore(s_sem=0.5, s_kw=0.5),
+        ChannelScore(s_sem=0.9, s_kw=0.9),
     ]
     thresholds = gate.calibrate(c0)
 
