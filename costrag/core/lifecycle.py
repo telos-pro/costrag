@@ -53,9 +53,23 @@ class MaterializationScheduler:
         self.enable_links = enable_links
 
         # Counters useful for paper attribution and tests.
+        #
+        # Invariant: ``depth_total`` counts *every* READ_DEPTH access
+        # attempt handled by ``on_read_depth`` — regardless of whether
+        # links are enabled and regardless of whether the note was
+        # already materialized (re-hit). ``link_materializations`` counts
+        # only the first-time judge invocations. Hence
+        # ``link_materializations / depth_total`` is a well-defined
+        # materialization rate over all depth accesses.
+        #
+        # ``judge_remap_drops`` counts depth accesses where the LLM
+        # returned a number of judged keys != number of candidates
+        # (parse/truncation failure); such mismatches silently drop links
+        # in the remap below, so they are surfaced here for observability.
         self.stats = {
             "link_materializations": 0,
             "depth_total": 0,
+            "judge_remap_drops": 0,
         }
 
     # ------------------------------------------------------------------
@@ -77,9 +91,11 @@ class MaterializationScheduler:
         bool
             True if this call materialized the note's links.
         """
+        # Count every depth-read attempt before any early-out, so the
+        # counter has a consistent meaning (see __init__ invariant).
+        self.stats["depth_total"] += 1
         if not self.enable_links:
             return False
-        self.stats["depth_total"] += 1
         if note.links is not None:
             return False
 
@@ -89,6 +105,16 @@ class MaterializationScheduler:
         # ``judge_links`` keys its result by candidate *index* ("0","1",...).
         # Remap those to candidate note IDs, and drop "unrelated" links so
         # READ_DEPTH only follows semantically meaningful neighbours.
+        #
+        # A judged-key count != candidate count signals a parse or
+        # output-truncation failure: some links are silently dropped by
+        # the remap. Record it so such failures are observable.
+        valid_keys = [
+            i for i in judged
+            if str(i).isdigit() and int(i) < len(note.candidates)
+        ]
+        if len(valid_keys) != len(note.candidates):
+            self.stats["judge_remap_drops"] += 1
         note.links = {
             note.candidates[int(i)]: rel
             for i, rel in judged.items()

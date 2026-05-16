@@ -13,6 +13,7 @@ string ingested into the memory store.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Optional, Union
 
@@ -30,12 +31,13 @@ _DEFAULT_PATH = (
 
 def _parse_turns(conv_data: dict) -> list[ConvTurn]:
     """Flatten all sessions of one conversation into ordered turns."""
+    # Only real numbered session keys (``session_3``) carry turn lists;
+    # keys like ``session_summary`` or ``session_3_date_time`` must be
+    # skipped — ``int(k.split("_")[1])`` would crash on them.
     session_ids = sorted(
-        int(k.split("_")[1])
+        int(m.group(1))
         for k, v in conv_data.items()
-        if k.startswith("session_")
-        and not k.endswith("date_time")
-        and isinstance(v, list)
+        if (m := re.fullmatch(r"session_(\d+)", k)) and isinstance(v, list)
     )
     turns: list[ConvTurn] = []
     for sid in session_ids:

@@ -35,6 +35,7 @@ def dispatch(
     scheduler: Optional[MaterializationScheduler],
     merge_obs: Callable[[str, str], str],
     max_read: int = 5,
+    k: int = 10,
 ) -> tuple[list[tuple[str, ChannelScore]], str, set[str]]:
     """Execute an iterative action; return updated ``(C_t, X_t, R_t)``.
 
@@ -49,8 +50,14 @@ def dispatch(
     accumulated_x   : Accumulated context string ``X``.
     scheduler       : Optional ADM scheduler.
     merge_obs       : Function combining old ``X`` with new observations.
-    max_read        : Max number of new frontier candidates a single
-                      ``READ_BREADTH`` reads into ``X``.
+    max_read        : Retained for backward compatibility. The whole new
+                      frontier is now read into ``X`` so unread tail nodes
+                      are never silently excluded on a subsequent
+                      ``READ_BREADTH`` (consistent with ``READ_DEPTH``,
+                      which reads its entire frontier).
+    k               : Top-k size for re-retrieval; threaded from the
+                      controller so ``READ_BREADTH`` uses the controller's
+                      ``k`` rather than the index default.
 
     Returns
     -------
@@ -63,10 +70,13 @@ def dispatch(
         exclude_b = set(read_set) | {nid for nid, _ in current_c}
         with stage_tag("retrieval_breadth"):
             new_c = index.retrieve(
-                query=query, exclude=exclude_b, scheduler=scheduler
+                query=query, k=k, exclude=exclude_b, scheduler=scheduler
             )
-        # Read the top-m of the new frontier into X.
-        new_ids = [nid for nid, _ in new_c[:max_read] if nid not in read_set]
+        # Read the ENTIRE new frontier into X. Reading only the top-m left
+        # the tail (positions m..k) unread, and a subsequent READ_BREADTH
+        # would exclude those node IDs as "already on the frontier" —
+        # permanently losing that evidence. Read it all, like READ_DEPTH.
+        new_ids = [nid for nid, _ in new_c if nid not in read_set]
         pieces = [index.get_text(nid) for nid in new_ids]
         new_x = merge_obs(accumulated_x, "\n".join(p for p in pieces if p))
         return new_c, new_x, set(read_set) | set(new_ids)

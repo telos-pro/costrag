@@ -27,10 +27,33 @@ class TestSoftminFusion:
         s = ChannelScore(s_sem=0.8, s_kw=0.6)
         assert softmin_fusion(s, tau=0.0) == pytest.approx(0.6)
 
+    def test_negative_tau_equals_min(self):
+        s = ChannelScore(s_sem=0.8, s_kw=0.6)
+        assert softmin_fusion(s, tau=-1.0) == pytest.approx(0.6)
+
     def test_tau_large_approaches_mean(self):
         s = ChannelScore(s_sem=0.9, s_kw=0.5)
         result = softmin_fusion(s, tau=100.0)
         assert result == pytest.approx((0.9 + 0.5) / 2, rel=0.05)
+
+    def test_result_within_min_and_mean(self):
+        # For any tau > 0 the result must lie in [min, mean].
+        s = ChannelScore(s_sem=0.9, s_kw=0.3)
+        lo, mean = 0.3, 0.6
+        for tau in (0.01, 0.1, 0.5, 1.0, 5.0, 50.0):
+            r = softmin_fusion(s, tau=tau)
+            assert lo - 1e-9 <= r <= mean + 1e-9
+
+    def test_monotone_increasing_in_tau(self):
+        # Larger tau relaxes the conjunction → result increases toward mean.
+        s = ChannelScore(s_sem=0.9, s_kw=0.3)
+        vals = [softmin_fusion(s, tau=t) for t in (0.05, 0.2, 1.0, 10.0)]
+        assert vals == sorted(vals)
+
+    def test_equal_channels_tau_invariant(self):
+        s = ChannelScore(s_sem=0.5, s_kw=0.5)
+        for tau in (0.0, 0.1, 1.0, 100.0):
+            assert softmin_fusion(s, tau=tau) == pytest.approx(0.5)
 
 
 class TestNormalizePerQuery:

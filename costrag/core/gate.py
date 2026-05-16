@@ -14,11 +14,51 @@ See DESIGN.md §3 for the full rationale and rule semantics.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Sequence
 
-from costrag.core.score import min_fusion, weakest_channel_agreement
+from costrag.core.score import min_fusion
 from costrag.core.types import Action, ChannelScore, GateDecision
+
+
+# ---------------------------------------------------------------------------
+# Weakest-channel agreement (tie-aware; used by R2)
+# ---------------------------------------------------------------------------
+
+
+def _weakest_channel_agreement(top_k: Sequence[ChannelScore]) -> float:
+    """Fraction of top-k whose binding (lower) channel is the modal one.
+
+    Tie-aware replacement for ``score.weakest_channel_agreement``, which
+    classified every ``s_sem == s_kw`` tie as "sem" — inflating apparent
+    agreement. Here exact ties are excluded from the modal count entirely
+    (neither channel is genuinely the bottleneck), and the modal channel
+    is chosen with a deterministic tie-break ("kw" before "sem") so the
+    result is reproducible.
+
+    Returns
+    -------
+    float in [0, 1]
+        Fraction of top-k (over the full top-k denominator) whose binding
+        channel coincides with the modal binding channel. ``0.0`` if
+        ``top_k`` is empty or every entry is an exact tie.
+    """
+    if not top_k:
+        return 0.0
+    binding: list[str] = []
+    for cs in top_k:
+        if cs.s_sem == cs.s_kw:
+            continue  # exact tie: no genuine bottleneck channel
+        binding.append("sem" if cs.s_sem < cs.s_kw else "kw")
+    if not binding:
+        return 0.0
+    counts = Counter(binding)
+    # Deterministic tie-break: highest count, then channel name order.
+    modal_count = max(
+        counts.items(), key=lambda kv: (kv[1], kv[0])
+    )[1]
+    return modal_count / len(top_k)
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +139,11 @@ class ScoreGate:
 
         fused = [min_fusion(s) for s in c0_scores]
         n = len(fused)
+        if n < 2:
+            # Population variance is undefined / zero for n<2; a single
+            # sample gives no spread to calibrate against. Return
+            # permissive thresholds so the gate falls through to planner.
+            return float("inf"), float("-inf")
         mean = sum(fused) / n
         var = sum((f - mean) ** 2 for f in fused) / n
         std = var**0.5
@@ -145,7 +190,7 @@ class ScoreGate:
             kth = sorted_fused[self.k_topk - 1]
             if kth >= theta_high:
                 top_k = sorted(c_t, key=min_fusion, reverse=True)[: self.k_topk]
-                agreement = weakest_channel_agreement(top_k)
+                agreement = _weakest_channel_agreement(top_k)
                 if agreement >= self.weakest_agreement_threshold and history.has_evidence:
                     return GateDecision(
                         decisive=True,

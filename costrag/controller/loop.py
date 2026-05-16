@@ -138,11 +138,13 @@ class TAMEController:
                     l_max=self.l_max,
                 )
 
-            # Apply invariants (e.g., don't FINAL_ANSWER with empty X)
+            # Apply invariants (e.g., don't FINAL_ANSWER with empty X).
+            # rounds_remaining is 0 on the final iteration so the
+            # force-termination invariant in guards.py triggers.
             action = enforce_invariants(
                 action,
                 has_evidence=bool(x_t),
-                rounds_remaining=self.l_max - t + 1,
+                rounds_remaining=self.l_max - t,
             )
 
             # Terminal actions
@@ -161,6 +163,8 @@ class TAMEController:
 
             # Iterative actions
             before_x = x_t
+            old_frontier_ids = {nid for nid, _ in c_t}
+            candidates_in = len(c_t)
             new_c, x_t, read_set = dispatch(
                 action,
                 query=query,
@@ -170,9 +174,14 @@ class TAMEController:
                 accumulated_x=x_t,
                 scheduler=self.scheduler,
                 merge_obs=_default_merge,
+                k=self.k,
             )
             evidence_grew = x_t != before_x
-            candidates_new = len(new_c) - len(c_t) if action == Action.READ_BREADTH else 0
+            candidates_new = (
+                sum(1 for nid, _ in new_c if nid not in old_frontier_ids)
+                if action == Action.READ_BREADTH
+                else 0
+            )
             c_t = new_c
 
             traj.log_step(
@@ -180,16 +189,21 @@ class TAMEController:
                 gate_decision=decision,
                 action_executed=action,
                 planner_invoked=planner_invoked,
-                candidates_in=len(c_t),
+                candidates_in=candidates_in,
                 candidates_new=candidates_new,
                 evidence_grew=evidence_grew,
             )
 
             history.last_action = action
-            if action == Action.READ_BREADTH and not evidence_grew:
+            if decision.reason.startswith("R3"):
                 history.consecutive_failures += 1
             else:
                 history.consecutive_failures = 0
+
+        # If the loop exited naturally (no terminal action chosen) with no
+        # accumulated evidence, abstain rather than generate on empty context.
+        if terminated_action is None and not x_t:
+            terminated_action = Action.ABSTAIN
 
         traj.final_action = terminated_action or Action.FINAL_ANSWER
         traj.abstained = terminated_action == Action.ABSTAIN

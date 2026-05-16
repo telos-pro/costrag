@@ -13,6 +13,7 @@ schema at the first long-document run (skeleton P1, todo 8).
 
 from __future__ import annotations
 
+import hashlib
 from typing import Optional
 
 from costrag.data.types import Document, QAItem
@@ -26,13 +27,18 @@ def load_quality(
     from datasets import load_dataset
 
     ds = load_dataset("emozilla/quality", split=split)
+    # Collect ALL rows grouped by article first, then truncate — breaking
+    # mid-stream would drop QA pairs for already-loaded articles.
     by_doc: dict[str, Document] = {}
-    for i, row in enumerate(ds):
+    for row in ds:
         article = row["article"]
-        doc_id = str(row.get("article_id") or hash(article[:256]))
+        # Deterministic fallback doc_id: Python's builtin hash() is salted
+        # per process (PYTHONHASHSEED), so ids would differ across runs.
+        doc_id = str(
+            row.get("article_id")
+            or hashlib.sha1(article[:256].encode("utf-8")).hexdigest()[:16]
+        )
         if doc_id not in by_doc:
-            if limit is not None and len(by_doc) >= limit:
-                break
             by_doc[doc_id] = Document(doc_id=doc_id, text=article, qa=[])
         options = list(row["options"])
         # QuALITY gold answers are 1-indexed.
@@ -46,4 +52,7 @@ def load_quality(
                 choices=options,
             )
         )
-    return list(by_doc.values())
+    docs = list(by_doc.values())
+    if limit is not None:
+        docs = docs[:limit]
+    return docs

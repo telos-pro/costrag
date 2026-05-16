@@ -35,6 +35,13 @@ dev = [
     "mypy>=1.6",
     "matplotlib>=3.8",
 ]
+# Optional semantic-metric backend. bert_f1() degrades to "-" without it;
+# install with `uv pip install -e ".[metrics]"` to populate the BERT-F1
+# column. Pulls in torch/transformers (already required by
+# sentence-transformers) plus a ~1.4GB roberta-large download on first use.
+metrics = [
+    "bert-score>=0.3.13",
+]
 
 [project.scripts]
 costrag = "costrag.cli:main"

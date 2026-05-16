@@ -32,10 +32,12 @@ from __future__ import annotations
 import abc
 import json
 import time
+import warnings
 from dataclasses import dataclass
 from typing import Optional
 
 from costrag.backends.pricing import PRICING
+from costrag.backends.tier import ModelTier
 from costrag.instrumentation.stage_tag import current_stage_tag, current_query_id
 from costrag.instrumentation.token_log import CallRecord, TokenLog
 
@@ -75,6 +77,11 @@ class LLMClient(abc.ABC):
             )
         self.model = model
         self.token_log = token_log
+        # Number of times ``judge_links`` hit the JSON-parse fallback.
+        # A non-zero value means some link judgments degraded to
+        # all-"unrelated" and were NOT genuine results — surfaced here so
+        # malformed responses are observable rather than silent.
+        self.judge_links_parse_failures = 0
 
     # ------------------------------------------------------------------
     # The final ``call`` method — do NOT override
@@ -93,12 +100,18 @@ class LLMClient(abc.ABC):
         latency_ms = (time.time() - t0) * 1000.0
 
         tier = PRICING[self.model]["tier"]
+        # PRICING always stores a ModelTier enum; assert it rather than
+        # defensively coercing arbitrary types (the old hasattr branch
+        # was dead code).
+        assert isinstance(tier, ModelTier), (
+            f"PRICING[{self.model!r}]['tier'] must be a ModelTier, got {tier!r}"
+        )
         rec = CallRecord(
             timestamp=time.time(),
             query_id=current_query_id() or "untagged",
             stage=current_stage_tag() or "untagged",
             model=self.model,
-            tier=tier.value if hasattr(tier, "value") else str(tier),
+            tier=tier.value,
             tokens_in=usage.prompt_tokens,
             tokens_out=usage.completion_tokens,
             latency_ms=latency_ms,
@@ -141,7 +154,18 @@ class LLMClient(abc.ABC):
         try:
             return json.loads(completion)
         except json.JSONDecodeError:
-            # Defensive fallback: mark all unrelated
+            # Defensive fallback: mark all unrelated. This is
+            # indistinguishable from a genuine all-"unrelated" result, so
+            # record and warn that a parse failure occurred — callers /
+            # experiments can inspect ``judge_links_parse_failures``.
+            self.judge_links_parse_failures += 1
+            warnings.warn(
+                f"judge_links: malformed JSON from model {self.model!r}; "
+                f"falling back to all-'unrelated' "
+                f"(parse_failures={self.judge_links_parse_failures})",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             return {str(i): "unrelated" for i in range(len(candidate_texts))}
 
     # The following are stubs — concrete subclasses or experiment-
@@ -159,7 +183,9 @@ class LLMClient(abc.ABC):
             f"Answer the question using only the context. Be concise.\n\n"
             f"CONTEXT:\n{context}\n\nQUESTION: {query}\n\nANSWER:"
         )
-        return self.call(prompt, max_tokens=512)
+        # Greedy decoding for the answer: QA evaluation must be
+        # reproducible and comparable across methods/runs.
+        return self.call(prompt, max_tokens=512, temperature=0.0)
 
 
 # ---------------------------------------------------------------------------

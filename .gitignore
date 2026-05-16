@@ -191,3 +191,6 @@ results/
 ag-mem/
 .nltk_data
 .claude
+
+# Experiment run outputs (regenerable)
+runs/

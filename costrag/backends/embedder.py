@@ -44,7 +44,14 @@ class SentenceTransformerEmbedder(Embedder):
             ) from exc
         self.model_name = model_name
         self._model = SentenceTransformer(model_name)
-        self.dim = int(self._model.get_sentence_embedding_dimension())
+        # sentence-transformers renamed get_sentence_embedding_dimension ->
+        # get_embedding_dimension; prefer the new name, fall back for old.
+        get_dim = getattr(
+            self._model,
+            "get_embedding_dimension",
+            self._model.get_sentence_embedding_dimension,
+        )
+        self.dim = int(get_dim())
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -83,7 +90,14 @@ class OpenAIEmbedder(Embedder):
         if not texts:
             return []
         t0 = time.time()
-        resp = self._client.embeddings.create(model=self.api_model, input=texts)
+        # The text-embedding-3 models accept a ``dimensions`` param to
+        # truncate the output vector; without it text-embedding-3-large
+        # returns 3072-dim vectors that disagree with ``self.dim``. Older
+        # models (ada-002) do not support the param, so guard on the name.
+        req: dict = {"model": self.api_model, "input": texts}
+        if "text-embedding-3" in self.api_model:
+            req["dimensions"] = self.dim
+        resp = self._client.embeddings.create(**req)
         if self.token_log is not None:
             self.token_log.append(
                 CallRecord(

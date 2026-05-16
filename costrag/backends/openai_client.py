@@ -17,7 +17,25 @@ import os
 from typing import Optional
 
 from costrag.backends.base import LLMClient, Usage
+from costrag.backends.pricing import PRICING
+from costrag.backends.tier import ModelTier
 from costrag.instrumentation.token_log import TokenLog
+
+
+# Reasoning models reject ``max_tokens`` on Chat Completions and require
+# ``max_completion_tokens`` instead. They are detected by (a) the pricing
+# tier (FRONTIER_REASONING) or (b) the api_model name prefix, since
+# OpenAI-compatible endpoints may route reasoning models not in PRICING.
+_REASONING_NAME_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+
+
+def _is_reasoning_model(pricing_key: str, api_model: str) -> bool:
+    """True if the model needs ``max_completion_tokens`` rather than ``max_tokens``."""
+    entry = PRICING.get(pricing_key)
+    if entry is not None and entry.get("tier") is ModelTier.FRONTIER_REASONING:
+        return True
+    name = api_model.lower()
+    return any(name.startswith(p) for p in _REASONING_NAME_PREFIXES)
 
 
 class OpenAIClient(LLMClient):
@@ -70,9 +88,18 @@ class OpenAIClient(LLMClient):
         ``call`` and ignored here.
         """
         system = kwargs.get("system", "You are a helpful, precise assistant.")
+        max_tokens = kwargs.get("max_tokens", self.default_max_tokens)
+        # Reasoning models (gpt-5 family, o-series) reject ``max_tokens`` and
+        # require ``max_completion_tokens``; non-reasoning models keep
+        # ``max_tokens``. Emit the correct param name for this model.
+        token_param = (
+            "max_completion_tokens"
+            if _is_reasoning_model(self.model, self.api_model)
+            else "max_tokens"
+        )
         req: dict = {
             "model": self.api_model,
-            "max_tokens": kwargs.get("max_tokens", self.default_max_tokens),
+            token_param: max_tokens,
             "temperature": kwargs.get("temperature", self.default_temperature),
         }
         if kwargs.get("json_mode"):

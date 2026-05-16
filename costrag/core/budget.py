@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from costrag.backends.pricing import PRICING
+from costrag.backends.pricing import cost_of
 
 
 # ---------------------------------------------------------------------------
@@ -43,9 +43,15 @@ def cost_of_call(model: str, tokens_in: int, tokens_out: int) -> float:
         If ``model`` is not in the price table. Unknown models must be
         registered explicitly — silent fallback would mask measurement
         errors.
+
+    Notes
+    -----
+    This is a thin re-export of ``costrag.backends.pricing.cost_of``,
+    which holds the single canonical implementation of the cost formula.
+    Both public names exist (other modules import each) but share one
+    implementation so they can never drift.
     """
-    p = PRICING[model]
-    return tokens_in / 1_000_000 * p["in"] + tokens_out / 1_000_000 * p["out"]
+    return cost_of(model, tokens_in, tokens_out)
 
 
 # ---------------------------------------------------------------------------

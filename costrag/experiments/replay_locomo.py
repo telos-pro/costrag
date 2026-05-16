@@ -4,9 +4,10 @@ Builds the full CostRAG pipeline on LoCoMo and runs it:
 
     load conversations
       -> per conversation: ingest turns into a MemoryStore
-      -> per QA: TAMEController.answer -> score (token-F1) -> aggregate
+      -> per QA: TAMEController.answer -> score -> aggregate
 
-Writes a per-question results JSONL and the instrumented token log.
+Writes a per-question results JSONL and the instrumented token log, and
+appends one row (Method="costrag") to ``runs/summary_table.md``.
 
 Cost note: ingest issues one metadata LLM call per turn; a full LoCoMo
 conversation is ~400 turns. Use ``--limit`` / ``--turn-limit`` /
@@ -14,15 +15,15 @@ conversation is ~400 turns. Use ``--limit`` / ``--turn-limit`` /
 
     python -m costrag.experiments.replay_locomo \\
         --limit 1 --turn-limit 30 --qa-limit 5
+
+For the baseline / A-mem / ours head-to-head, see ``compare_methods.py``.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import time
-from collections import defaultdict
 from pathlib import Path
 
 from costrag.backends.embedder import SentenceTransformerEmbedder
@@ -30,43 +31,11 @@ from costrag.backends.openai_client import OpenAIClient
 from costrag.controller.loop import TAMEController
 from costrag.core.gate import ScoreGate
 from costrag.core.lifecycle import MaterializationScheduler
-from costrag.data.eval import token_f1
 from costrag.data.locomo_loader import load_locomo
+from costrag.experiments import _replay_common as common
 from costrag.index.memory import MemoryStore
+from costrag.instrumentation.stage_tag import query_context
 from costrag.instrumentation.token_log import TokenLog
-
-
-def _load_env() -> None:
-    """Load costrag/.env into the environment if present (for OPENAI_API_KEY)."""
-    env_path = Path(__file__).resolve().parents[2] / ".env"
-    if not env_path.exists():
-        return
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, _, val = line.partition("=")
-            os.environ.setdefault(key.strip(), val.strip())
-
-
-def _report(results: list[dict], results_path: Path, usage_path: Path) -> None:
-    if not results:
-        print("no results produced")
-        return
-    by_cat: dict[int, list[float]] = defaultdict(list)
-    for r in results:
-        by_cat[r["category"]].append(r["token_f1"])
-    overall = sum(r["token_f1"] for r in results) / len(results)
-    abstained = sum(1 for r in results if r["abstained"])
-
-    print("\n=== LoCoMo replay ===")
-    print(f"queries:   {len(results)}")
-    print(f"abstained: {abstained}")
-    print(f"overall token-F1: {overall:.4f}")
-    for cat in sorted(by_cat):
-        v = by_cat[cat]
-        print(f"  category {cat}: n={len(v):4d}  token-F1={sum(v) / len(v):.4f}")
-    print(f"\nresults:   {results_path}")
-    print(f"token log: {usage_path}")
 
 
 def main() -> None:
@@ -81,7 +50,7 @@ def main() -> None:
     ap.add_argument("--out", default="runs/locomo")
     args = ap.parse_args()
 
-    _load_env()
+    common.load_env()
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -93,7 +62,7 @@ def main() -> None:
     llm = OpenAIClient(model=args.model, token_log=token_log)
 
     conversations = load_locomo(args.dataset)
-    if args.limit:
+    if args.limit is not None:
         conversations = conversations[: args.limit]
 
     results: list[dict] = []
@@ -101,14 +70,25 @@ def main() -> None:
         for conv in conversations:
             # --- ingest the conversation into a fresh memory store ---
             store = MemoryStore(embedder=embedder, llm=llm)
-            turns = conv.turns[: args.turn_limit] if args.turn_limit else conv.turns
+            turns = (
+                conv.turns[: args.turn_limit]
+                if args.turn_limit is not None
+                else conv.turns
+            )
             print(f"[conv {conv.conv_id}] ingesting {len(turns)} turns ...")
+            n_turns = len(turns)
             for i, turn in enumerate(turns):
-                store.ingest(
-                    turn.memory_text(),
-                    time=float(turn.session_id),
-                    note_id=f"{conv.conv_id}_t{i}",
-                )
+                # Give each turn a strictly increasing timestamp. Using
+                # float(session_id) alone collapses every turn in a
+                # session to one instant; offsetting by i/n_turns keeps
+                # turns ordered both within and across sessions (turns
+                # are already flattened in session order).
+                with query_context("__ingest__"):
+                    store.ingest(
+                        turn.memory_text(),
+                        time=float(turn.session_id) + i / max(n_turns, 1),
+                        note_id=f"{conv.conv_id}_t{i}",
+                    )
 
             # --- controller over this conversation's QA bank ---
             controller = TAMEController(
@@ -119,9 +99,14 @@ def main() -> None:
                 scheduler=MaterializationScheduler(llm=llm),
                 l_max=args.l_max,
             )
-            qa_items = conv.qa[: args.qa_limit] if args.qa_limit else conv.qa
+            qa_items = (
+                conv.qa[: args.qa_limit]
+                if args.qa_limit is not None
+                else conv.qa
+            )
             print(f"[conv {conv.conv_id}] answering {len(qa_items)} questions ...")
             for qa in qa_items:
+                errored = False
                 try:
                     out = controller.answer(qa.question, qa.qa_id)
                     prediction = out["answer"]
@@ -129,25 +114,36 @@ def main() -> None:
                     error = None
                 except Exception as exc:  # keep a long run alive on transient errors
                     prediction, abstained, error = "", False, repr(exc)
+                    errored = True
                     print(f"  [{qa.qa_id}] ERROR: {exc}")
-                f1 = token_f1(prediction, qa.references)
-                rec = {
-                    "qa_id": qa.qa_id,
-                    "conv_id": conv.conv_id,
-                    "category": qa.category,
-                    "question": qa.question,
-                    "gold": qa.answer,
-                    "prediction": prediction,
-                    "token_f1": f1,
-                    "abstained": abstained,
-                    "error": error,
-                }
+                rec = common.score_prediction(prediction, qa, embedder)
+                rec.update(
+                    qa_id=qa.qa_id,
+                    conv_id=conv.conv_id,
+                    category=qa.category,
+                    question=qa.question,
+                    gold=qa.answer,
+                    prediction=prediction,
+                    abstained=abstained,
+                    errored=errored,
+                    error=error,
+                )
                 rf.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 rf.flush()
                 results.append(rec)
 
     token_log.close()
-    _report(results, results_path, token_log.path)
+    common.report(results, results_path, token_log.path, method="ours")
+    table_path = common.write_summary_table(
+        results,
+        method="ours",
+        model=args.model,
+        l_max=args.l_max,
+        stamp=stamp,
+        results_path=results_path,
+        usage_path=token_log.path,
+    )
+    print(f"summary:   {table_path}")
 
 
 if __name__ == "__main__":

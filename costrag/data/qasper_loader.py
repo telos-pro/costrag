@@ -18,6 +18,25 @@ from typing import Optional
 from costrag.data.types import Document, QAItem
 
 
+def _join_paras(paras) -> str:
+    """Join a section's paragraphs to text, tolerating nested lists.
+
+    QASPER's HF schema gives ``paragraphs`` as a list[str] in some
+    versions and list[list[str]] in others; flatten either to a string.
+    """
+    if isinstance(paras, str):
+        return paras
+    parts: list[str] = []
+    for p in paras or []:
+        if isinstance(p, str):
+            parts.append(p)
+        elif isinstance(p, (list, tuple)):
+            parts.append(" ".join(str(x) for x in p))
+        else:
+            parts.append(str(p))
+    return "\n".join(parts)
+
+
 def _answer_strings(answer_block: dict) -> list[str]:
     """Normalize one QASPER answer annotation set to gold strings."""
     golds: list[str] = []
@@ -46,9 +65,17 @@ def load_qasper(
         if limit is not None and i >= limit:
             break
         full = row["full_text"]
+        names = full.get("section_name") or []
+        para_groups = full.get("paragraphs") or []
+        if len(names) != len(para_groups):
+            # Schema drift: pad the shorter side rather than silently
+            # truncating trailing sections (zip would drop them).
+            n = max(len(names), len(para_groups))
+            names = list(names) + [""] * (n - len(names))
+            para_groups = list(para_groups) + [[]] * (n - len(para_groups))
         sections = [
-            (name or "") + "\n" + "\n".join(paras)
-            for name, paras in zip(full["section_name"], full["paragraphs"])
+            (name or "") + "\n" + _join_paras(paras)
+            for name, paras in zip(names, para_groups)
         ]
         text = "\n\n".join(
             [row.get("title", ""), row.get("abstract", ""), *sections]

@@ -27,6 +27,7 @@ Public functions
 from __future__ import annotations
 
 import math
+from collections import Counter
 from typing import Sequence
 
 from costrag.core.types import ChannelScore
@@ -50,20 +51,29 @@ def min_fusion(score: ChannelScore) -> float:
 def softmin_fusion(score: ChannelScore, tau: float = 0.0) -> float:
     """Temperature-parameterized softmin between min and mean.
 
-    ``tau=0`` recovers strict min-fusion (conjunction); as ``tau→∞`` the
-    result approaches the arithmetic mean (disjunction). Reserved for the
-    budget-aware fusion knob (DESIGN Future Work); the paper's main
-    experiments use ``min_fusion`` (equivalent to tau=0).
+    Computed as a softmax-weighted average of the channels, where the
+    weights favour the *smaller* channel:
+
+        w_i = softmax(-c_i / tau),   result = Σ w_i · c_i
+
+    ``tau → 0+`` puts all weight on the smallest channel, recovering
+    strict ``min_fusion`` (conjunction); ``tau → ∞`` makes the weights
+    uniform, recovering the arithmetic mean (disjunction). The result is
+    therefore always within ``[min(chans), mean(chans)]``.
+
+    Reserved for the budget-aware fusion knob (DESIGN Future Work); the
+    paper's main experiments use ``min_fusion`` (equivalent to tau=0).
     """
     chans = [score.s_sem, score.s_kw]
-    if tau == 0.0:
+    if tau <= 0.0:
         return min(chans)
-    # log-sum-exp on negated values, then negate; subtract log(n) so the
-    # large-tau limit is the mean rather than the sum.
+    # Softmax over -c/tau (numerically stabilized), then weighted average.
     neg = [-c / tau for c in chans]
     m = max(neg)
-    lse = m + math.log(sum(math.exp(n - m) for n in neg))
-    return -(tau * (lse - math.log(len(chans))))
+    exps = [math.exp(n - m) for n in neg]
+    z = sum(exps)
+    weights = [e / z for e in exps]
+    return sum(w * c for w, c in zip(weights, chans))
 
 
 # ---------------------------------------------------------------------------
@@ -115,5 +125,5 @@ def weakest_channel_agreement(top_k: Sequence[ChannelScore]) -> float:
     if not top_k:
         return 0.0
     binding = ["sem" if cs.s_sem <= cs.s_kw else "kw" for cs in top_k]
-    modal = max(set(binding), key=binding.count)
-    return binding.count(modal) / len(binding)
+    modal, modal_count = Counter(binding).most_common(1)[0]
+    return modal_count / len(binding)

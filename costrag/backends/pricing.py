@@ -54,10 +54,17 @@ PRICING: dict[str, dict] = {
 def cost_of(model: str, tokens_in: int, tokens_out: int) -> float:
     """Compute the dollar cost of a single call.
 
-    See ``costrag.core.budget.cost_of_call`` for the canonical version
-    used in cost aggregation. This function is provided here as a
-    convenience that mirrors the same formula but only depends on this
-    module.
+    This is the **single source of truth** for the per-call cost formula.
+    ``costrag.core.budget.cost_of_call`` is a thin re-export of this
+    function, kept for the public name used in cost aggregation; both
+    names share this one implementation so they can never drift.
+
+    Raises
+    ------
+    KeyError
+        If ``model`` is not in the price table. Unknown models must be
+        registered explicitly — silent fallback would mask measurement
+        errors.
     """
     p = PRICING[model]
     return tokens_in / 1_000_000 * p["in"] + tokens_out / 1_000_000 * p["out"]
