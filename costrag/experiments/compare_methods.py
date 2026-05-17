@@ -162,6 +162,13 @@ def main() -> None:
     ap.add_argument("--model", default="gpt-4o-mini", help="LLM model for all stages")
     ap.add_argument("--embed-model", default="all-MiniLM-L6-v2")
     ap.add_argument("--limit", type=int, default=None, help="max conversations")
+    ap.add_argument(
+        "--conv-index",
+        type=str,
+        default=None,
+        help="run only these conversation indices (0-based, comma-separated, "
+        "e.g. '8' or '3,8'). Applied before --limit.",
+    )
     ap.add_argument("--turn-limit", type=int, default=None, help="max turns / conversation")
     ap.add_argument("--qa-limit", type=int, default=None, help="max QA / conversation")
     ap.add_argument("--l-max", type=int, default=3, help="controller loop budget (ours)")
@@ -191,6 +198,13 @@ def main() -> None:
     stamp = time.strftime("%Y%m%d-%H%M%S")
 
     conversations = load_locomo(args.dataset)
+    if args.conv_index is not None:
+        picked = [int(i) for i in args.conv_index.split(",") if i.strip() != ""]
+        n_avail = len(conversations)
+        for i in picked:
+            if not 0 <= i < n_avail:
+                raise SystemExit(f"--conv-index {i} out of range [0, {n_avail})")
+        conversations = [conversations[i] for i in picked]
     if args.limit is not None:
         conversations = conversations[: args.limit]
 

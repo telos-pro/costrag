@@ -25,9 +25,17 @@ from costrag.index.retriever import cosine
 from costrag.instrumentation.stage_tag import stage_tag
 
 # Shared by every plain-RAG baseline and the A-mem adapter so all of them
-# generate the answer with an identical prompt — a fair comparison.
+# generate the answer with an identical prompt — a fair comparison. Kept
+# byte-identical to ``LLMClient.generate``'s prompt (costrag/backends/base.py)
+# so "ours" and the baselines answer under the same instruction.
 GEN_PROMPT = (
-    "Answer the question using only the context. Be concise.\n\n"
+    "Answer the question using only the context below.\n"
+    "Reply with a direct, concise answer — ideally a few words, at most one "
+    "short sentence. State the relevant fact plainly; do not hedge, explain, "
+    "or refuse when the context supports an answer. Questions may be phrased "
+    "with a misleading premise — still answer with what the context actually "
+    "says. Only reply \"Not mentioned\" if the context contains nothing "
+    "relevant to the question.\n\n"
     "CONTEXT:\n{context}\n\nQUESTION: {question}\n\nANSWER:"
 )
 

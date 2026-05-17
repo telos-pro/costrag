@@ -178,9 +178,21 @@ class LLMClient(abc.ABC):
         )
 
     def generate(self, query: str, context: str) -> str:
-        """Final answer generation. Default implementation is straightforward."""
+        """Final answer generation.
+
+        Prompt kept byte-identical to ``baselines.rag.GEN_PROMPT`` so "ours"
+        and every baseline answer under the same instruction — a fair
+        comparison.
+        """
         prompt = (
-            f"Answer the question using only the context. Be concise.\n\n"
+            f"Answer the question using only the context below.\n"
+            f"Reply with a direct, concise answer — ideally a few words, at "
+            f"most one short sentence. State the relevant fact plainly; do "
+            f"not hedge, explain, or refuse when the context supports an "
+            f"answer. Questions may be phrased with a misleading premise — "
+            f"still answer with what the context actually says. Only reply "
+            f'"Not mentioned" if the context contains nothing relevant to '
+            f"the question.\n\n"
             f"CONTEXT:\n{context}\n\nQUESTION: {query}\n\nANSWER:"
         )
         # Greedy decoding for the answer: QA evaluation must be
