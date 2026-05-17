@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from costrag.backends.base import LLMClient
 from costrag.backends.embedder import Embedder
-from costrag.baselines.rag import GEN_PROMPT
+from costrag.baselines.rag import answer_prompt
 from costrag.data.types import Conversation
 from costrag.index.retriever import cosine
 from costrag.instrumentation.stage_tag import query_context, stage_tag
@@ -111,8 +111,13 @@ class MemoryBank:
                 )
             self._add(f"{conv.conv_id}_global_summary", global_summary)
 
-    def answer(self, question: str, qa_id: str) -> dict:
-        """Retrieve top-k from the combined memory, generate one answer."""
+    def answer(
+        self, question: str, qa_id: str, choices: list[str] | None = None
+    ) -> dict:
+        """Retrieve top-k from the combined memory, generate one answer.
+
+        ``choices`` (LoCoMo category-5): forces the 2-choice answer protocol.
+        """
         if not self._memory:
             raise RuntimeError("MemoryBank.answer called before ingest()")
         with stage_tag("retrieval"):
@@ -126,7 +131,7 @@ class MemoryBank:
         context = "\n---\n".join(text for _, text, _ in top)
         with stage_tag("generator"):
             answer = self.llm.call(
-                GEN_PROMPT.format(context=context, question=question),
+                answer_prompt(question, context, choices),
                 max_tokens=512,
                 temperature=0.0,
             )

@@ -31,7 +31,7 @@ import json
 
 from costrag.backends.base import LLMClient
 from costrag.backends.embedder import Embedder
-from costrag.baselines.rag import GEN_PROMPT
+from costrag.baselines.rag import answer_prompt
 from costrag.data.types import Conversation
 from costrag.index.retriever import cosine
 from costrag.instrumentation.stage_tag import stage_tag
@@ -102,8 +102,13 @@ class MemGPT:
             pass
         return {"action": "answer"}
 
-    def answer(self, question: str, qa_id: str) -> dict:
-        """Run the paged-memory loop, then generate one answer."""
+    def answer(
+        self, question: str, qa_id: str, choices: list[str] | None = None
+    ) -> dict:
+        """Run the paged-memory loop, then generate one answer.
+
+        ``choices`` (LoCoMo category-5): forces the 2-choice answer protocol.
+        """
         if not self._archive:
             raise RuntimeError("MemGPT.answer called before ingest()")
 
@@ -144,7 +149,7 @@ class MemGPT:
         context = "\n---\n".join(evidence)
         with stage_tag("generator"):
             answer = self.llm.call(
-                GEN_PROMPT.format(context=context, question=question),
+                answer_prompt(question, context, choices),
                 max_tokens=512,
                 temperature=0.0,
             )

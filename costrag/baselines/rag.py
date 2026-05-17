@@ -20,6 +20,7 @@ from __future__ import annotations
 from costrag.backends.base import LLMClient
 from costrag.backends.embedder import Embedder
 from costrag.data.types import Conversation
+from costrag.eval.cat5 import format_choice_prompt
 from costrag.index.memory import MemoryStore
 from costrag.index.retriever import cosine
 from costrag.instrumentation.stage_tag import stage_tag
@@ -38,6 +39,16 @@ GEN_PROMPT = (
     "relevant to the question.\n\n"
     "CONTEXT:\n{context}\n\nQUESTION: {question}\n\nANSWER:"
 )
+
+
+def answer_prompt(
+    question: str, context: str, choices: list[str] | None = None
+) -> str:
+    """Build the answer prompt: open-ended ``GEN_PROMPT``, or — for a LoCoMo
+    category-5 question (``choices`` given) — the 2-choice prompt."""
+    if choices:
+        return format_choice_prompt(question, context, choices)
+    return GEN_PROMPT.format(context=context, question=question)
 
 
 class _RAGBase:
@@ -74,8 +85,13 @@ class _RAGBase:
         """Return the ids of the top-k retrieved notes."""
         raise NotImplementedError
 
-    def answer(self, question: str, qa_id: str) -> dict:
-        """Retrieve top-k, build a context block, generate one answer."""
+    def answer(
+        self, question: str, qa_id: str, choices: list[str] | None = None
+    ) -> dict:
+        """Retrieve top-k, build a context block, generate one answer.
+
+        ``choices`` (LoCoMo category-5): forces the 2-choice answer protocol.
+        """
         if self._store is None:
             raise RuntimeError(f"{type(self).__name__}.answer called before ingest()")
         with stage_tag("retrieval"):
@@ -83,7 +99,7 @@ class _RAGBase:
         context = "\n---\n".join(self._store.get_text(nid) for nid in ids)
         with stage_tag("generator"):
             answer = self.llm.call(
-                GEN_PROMPT.format(context=context, question=question),
+                answer_prompt(question, context, choices),
                 max_tokens=512,
                 temperature=0.0,
             )

@@ -87,12 +87,20 @@ class CostRAGController:
     # Main entry point
     # ------------------------------------------------------------------
 
-    def answer(self, query: str, query_id: str) -> dict:
-        """Answer a single query, returning a dict with the answer and trajectory."""
-        with query_context(query_id):
-            return self._answer_inner(query, query_id)
+    def answer(
+        self, query: str, query_id: str, choices: list[str] | None = None
+    ) -> dict:
+        """Answer a single query, returning a dict with the answer and trajectory.
 
-    def _answer_inner(self, query: str, query_id: str) -> dict:
+        ``choices`` (LoCoMo category-5): forces the 2-choice answer protocol
+        for the final generation step.
+        """
+        with query_context(query_id):
+            return self._answer_inner(query, query_id, choices)
+
+    def _answer_inner(
+        self, query: str, query_id: str, choices: list[str] | None = None
+    ) -> dict:
         traj = Trajectory(query=query, query_id=query_id)
 
         # 1. Initial retrieval — retrieve a wide pool. Its top-k is the
@@ -213,7 +221,9 @@ class CostRAGController:
             answer = "[ABSTAIN] insufficient evidence"
         else:
             with stage_tag("generator"):
-                answer = self.generator.generate(query=query, context=x_t)
+                answer = self.generator.generate(
+                    query=query, context=x_t, choices=choices
+                )
 
         return {
             "answer": answer,

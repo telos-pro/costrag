@@ -114,8 +114,8 @@ class _OursRunner:
     def __init__(self, controller: CostRAGController) -> None:
         self.controller = controller
 
-    def answer(self, question: str, qa_id: str) -> dict:
-        out = self.controller.answer(question, qa_id)
+    def answer(self, question: str, qa_id: str, choices: list[str] | None = None) -> dict:
+        out = self.controller.answer(question, qa_id, choices=choices)
         return {"answer": out["answer"], "abstained": out["trajectory"].abstained}
 
 
@@ -222,9 +222,13 @@ def _run_one_unit(method, conv, args, out_dir, stamp, backbone):
     with open(results_path, "w", encoding="utf-8") as rf:
         for qa in qa_items:
             errored = False
+            # LoCoMo category 5 (adversarial): the loader attaches the
+            # 2-choice options (gold = "Not mentioned ...", distractor =
+            # adversarial_answer); other categories carry choices=None.
+            choices = qa.choices
             try:
                 with query_context(qa.qa_id):
-                    out = runner.answer(qa.question, qa.qa_id)
+                    out = runner.answer(qa.question, qa.qa_id, choices=choices)
                 prediction = out["answer"]
                 abstained = out.get("abstained", False)
                 error = None

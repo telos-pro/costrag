@@ -177,24 +177,33 @@ class LLMClient(abc.ABC):
             "choose_action must be implemented by a planner-capable subclass"
         )
 
-    def generate(self, query: str, context: str) -> str:
+    def generate(self, query: str, context: str, choices: list[str] | None = None) -> str:
         """Final answer generation.
 
         Prompt kept byte-identical to ``baselines.rag.GEN_PROMPT`` so "ours"
         and every baseline answer under the same instruction — a fair
         comparison.
+
+        ``choices`` (LoCoMo category-5): when given, the answer is a forced
+        2-choice selection rather than open-ended generation — see
+        ``costrag.eval.cat5``.
         """
-        prompt = (
-            f"Answer the question using only the context below.\n"
-            f"Reply with a direct, concise answer — ideally a few words, at "
-            f"most one short sentence. State the relevant fact plainly; do "
-            f"not hedge, explain, or refuse when the context supports an "
-            f"answer. Questions may be phrased with a misleading premise — "
-            f"still answer with what the context actually says. Only reply "
-            f'"Not mentioned" if the context contains nothing relevant to '
-            f"the question.\n\n"
-            f"CONTEXT:\n{context}\n\nQUESTION: {query}\n\nANSWER:"
-        )
+        if choices:
+            from costrag.eval.cat5 import format_choice_prompt
+
+            prompt = format_choice_prompt(query, context, choices)
+        else:
+            prompt = (
+                f"Answer the question using only the context below.\n"
+                f"Reply with a direct, concise answer — ideally a few words, at "
+                f"most one short sentence. State the relevant fact plainly; do "
+                f"not hedge, explain, or refuse when the context supports an "
+                f"answer. Questions may be phrased with a misleading premise — "
+                f"still answer with what the context actually says. Only reply "
+                f'"Not mentioned" if the context contains nothing relevant to '
+                f"the question.\n\n"
+                f"CONTEXT:\n{context}\n\nQUESTION: {query}\n\nANSWER:"
+            )
         # Greedy decoding for the answer: QA evaluation must be
         # reproducible and comparable across methods/runs.
         return self.call(prompt, max_tokens=512, temperature=0.0)

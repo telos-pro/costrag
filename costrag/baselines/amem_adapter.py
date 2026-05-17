@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from costrag.backends.base import LLMClient
 from costrag.baselines._amem_vendored import AgenticMemorySystem, BaseLLMController
-from costrag.baselines.rag import GEN_PROMPT
+from costrag.baselines.rag import answer_prompt
 from costrag.data.types import Conversation
 from costrag.instrumentation.stage_tag import query_context, stage_tag
 
@@ -80,8 +80,13 @@ class AMem:
                     time=str(float(turn.session_id) + i / max(n, 1)),
                 )
 
-    def answer(self, question: str, qa_id: str) -> dict:
-        """Retrieve related memories, build a context block, generate one answer."""
+    def answer(
+        self, question: str, qa_id: str, choices: list[str] | None = None
+    ) -> dict:
+        """Retrieve related memories, build a context block, generate one answer.
+
+        ``choices`` (LoCoMo category-5): forces the 2-choice answer protocol.
+        """
         if self._sys is None:
             raise RuntimeError("AMem.answer called before ingest()")
         with stage_tag("retrieval"):
@@ -91,7 +96,7 @@ class AMem:
         context = memory_str or ""
         with stage_tag("generator"):
             answer = self.llm.call(
-                GEN_PROMPT.format(context=context, question=question),
+                answer_prompt(question, context, choices),
                 max_tokens=512,
                 temperature=0.0,
             )

@@ -116,16 +116,18 @@ def judge_correct(question, gold_answers, prediction, judge: LLMClient) -> Judge
   point, confirm before P3*.
 - **Anti-self-preference**: the judge model MUST differ from the system-under-test's generator
   model. The runner asserts this and refuses to run otherwise.
-- **Determinism**: judge temperature 0; verdicts cached, keyed by `hash(question, gold, pred)`,
-  so re-runs and re-analysis never re-call the judge.
-- **Category 5 (adversarial)**: LoCoMo's adversarial questions are *answerable* — each
-  carries an `adversarial_answer` gold and `evidence` turns. The "adversarial" label denotes
-  misleading phrasing (false-premise wording designed to trip up careless reading), **not**
-  unanswerability. They are judged against the gold answer exactly like every other category.
-  LoCoMo contains no truly unanswerable questions, so **abstention is not evaluated on
-  LoCoMo**: the R3→`ABSTAIN` gate rule remains in the controller as a safety mechanism, but
-  this benchmark cannot measure its value. An abstention claim, if made, requires a dataset
-  with genuinely unanswerable questions (e.g. QASPER) and is out of scope here.
+- **Determinism**: judge temperature 0 where supported (a reasoning judge such as `gpt-5`
+  runs at its fixed default); verdicts cached, keyed by `hash(judge_model, question, gold,
+  pred)`, so re-runs and re-analysis never re-call the judge.
+- **Category 5 (adversarial)**: LoCoMo's adversarial questions carry a **false premise** —
+  they attribute one speaker's experience to another (verified against the `evidence`
+  turns). The correct response is to recognise the premise as unsupported, so the **gold is
+  `"Not mentioned in the conversation"`**; the dataset's `adversarial_answer` is the
+  *distractor*. Following the LoCoMo paper (and A-MEM's `test_advanced.py`), cat-5 questions
+  use a **2-choice protocol**: the system selects between `"Not mentioned in the
+  conversation"` and `adversarial_answer` (order shuffled per `qa_id`). cat-5 judge accuracy
+  is therefore an **adversarial-robustness** metric — how often a system resists the trap.
+  See `costrag/eval/cat5.py`. (cat 1–4 are open-ended QA, judged against their gold.)
 - **Judge cost is an evaluation expense, not a system cost.** Judge calls are logged with
   `stage=judge` and **excluded** from every system's `$ / query`; judge $ is reported once,
   separately.
