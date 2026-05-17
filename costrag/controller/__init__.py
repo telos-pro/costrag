@@ -1,4 +1,4 @@
-"""TAME test-time controller with SGT prefilter.
+"""CostRAG test-time controller with SGT prefilter.
 
 The controller orchestrates the read loop over the index. On each
 iteration it:
@@ -11,6 +11,6 @@ iteration it:
 """
 
 from costrag.controller.actions import dispatch
-from costrag.controller.loop import TAMEController
+from costrag.controller.loop import CostRAGController
 
-__all__ = ["TAMEController", "dispatch"]
+__all__ = ["CostRAGController", "dispatch"]

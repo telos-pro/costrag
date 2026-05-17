@@ -78,6 +78,10 @@ Four stages, run identically for every adapter:
 
 ## 4. Metrics — `eval/metrics.py`
 
+> For the authoritative definition of every metric reported in the result
+> tables (judge accuracy, token-F1, ROUGE, cost, `LLM Latency/Q`), see
+> **`METRICS.md`**. This section covers only the module layout.
+
 Consolidates A-MEM's `utils.py` (the reference implementation) into one module. Absorbs the
 existing `costrag/data/eval.py` (which already has token-F1 / EM / ROUGE-L).
 

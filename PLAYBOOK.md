@@ -9,7 +9,7 @@
 ## 0. 5 分钟速览
 
 ```
-心智模型：CostRAG = 二通道 Hybrid RAPTOR 检索 + TAME 控制器 + 两个"免费信号"机制 (SGT/ADM)
+心智模型：CostRAG = 二通道 Hybrid RAPTOR 检索 + CostRAG 控制器 + 两个"免费信号"机制 (SGT/ADM)
 
    一句话价值：把 RAG 的成本叙事从「token 比例」改写为「美元 / 可解析问题」，
               再用 SGT 砍读侧 planner 调用、用 ADM 把写侧 LLM 调用延后到首次访问。
@@ -285,7 +285,7 @@ print(summary(records, resolved={"q1": True, ...}))
    ```
    这样 `attributor.by_mechanism` 直接给出"如果没有该机制，会发生多少美元的多余调用"。
 
-4. **`seed` 固定 + log 所有随机决策**: TAME 控制器的 planner fall-through、ADM 触发都是非确定的，必须可复现。
+4. **`seed` 固定 + log 所有随机决策**: CostRAG 控制器的 planner fall-through、ADM 触发都是非确定的，必须可复现。
 
 5. **跑 ablation 不要忘了 cold-warm 分层**: ADM 暖 cache 后才稳定，前 N 个 query 必须单独报告，否则数字看起来比真实差。
 
@@ -402,7 +402,7 @@ costrag analyze --log runs/.../usage.jsonl --by mechanism
 ### 6.1 当 library 用
 
 ```python
-from costrag.controller.loop import TAMEController     # 待实现
+from costrag.controller.loop import CostRAGController     # 待实现
 from costrag.index.memory import MemoryStore           # 待实现
 from costrag.backends.openai_client import OpenAIClient # 待实现
 from costrag.instrumentation import TokenLog, query_context
@@ -410,13 +410,13 @@ from costrag.instrumentation import TokenLog, query_context
 log = TokenLog("/var/log/myapp/usage.jsonl")
 llm = OpenAIClient(model="gpt-5", token_log=log)
 store = MemoryStore(...)
-ctrl = TAMEController(llm=llm, store=store, l_max=3, sgt_alpha=1.5)
+ctrl = CostRAGController(llm=llm, store=store, l_max=3, sgt_alpha=1.5)
 
 with query_context(req.id):
     answer = ctrl.answer(query=req.query)
 ```
 
-> **当前阻塞**: `TAMEController`、`MemoryStore`、真实 client 全部未实现。生产接入需先解决 ARCHITECTURE.md §7 的 P0 缺口。临时方案：用你既有 RAG 栈，**仅引入 instrumentation 子包**，先把 cost 度量协议落地。
+> **当前阻塞**: `CostRAGController`、`MemoryStore`、真实 client 全部未实现。生产接入需先解决 ARCHITECTURE.md §7 的 P0 缺口。临时方案：用你既有 RAG 栈，**仅引入 instrumentation 子包**，先把 cost 度量协议落地。
 
 ### 6.2 当 sidecar (推荐增量接入)
 

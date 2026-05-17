@@ -4,7 +4,7 @@ Builds the full CostRAG pipeline on LoCoMo and runs it:
 
     load conversations
       -> per conversation: ingest turns into a MemoryStore
-      -> per QA: TAMEController.answer -> score -> aggregate
+      -> per QA: CostRAGController.answer -> score -> aggregate
 
 Writes a per-question results JSONL and the instrumented token log, and
 appends one row (Method="costrag") to ``runs/summary_table.md``.
@@ -28,7 +28,7 @@ from pathlib import Path
 
 from costrag.backends.embedder import SentenceTransformerEmbedder
 from costrag.backends.openai_client import OpenAIClient
-from costrag.controller.loop import TAMEController
+from costrag.controller.loop import CostRAGController
 from costrag.core.gate import ScoreGate
 from costrag.core.lifecycle import MaterializationScheduler
 from costrag.data.locomo_loader import load_locomo
@@ -91,7 +91,7 @@ def main() -> None:
                     )
 
             # --- controller over this conversation's QA bank ---
-            controller = TAMEController(
+            controller = CostRAGController(
                 index=store,
                 planner_llm=llm,
                 generator_llm=llm,
@@ -143,7 +143,15 @@ def main() -> None:
         results_path=results_path,
         usage_path=token_log.path,
     )
+    compact_path = common.write_compact_table(
+        results,
+        method="ours",
+        model=args.model,
+        stamp=stamp,
+        usage_path=token_log.path,
+    )
     print(f"summary:   {table_path}")
+    print(f"compact:   {compact_path}")
 
 
 if __name__ == "__main__":

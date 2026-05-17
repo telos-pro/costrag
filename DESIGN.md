@@ -453,10 +453,10 @@ generator: <row backbone>       # variable
 | C0 | Flat dense baseline | Floor |
 | C1 | RAPTOR (semantic only) | Tree baseline |
 | **C3** | **Hybrid RAPTOR 2-channel `min(sem, kw)`** | **CostRAG retrieval index** |
-| C4 | C3 + TAME-basic (controller, no SGT, no ADM) | Controller baseline |
-| C5 | C3 + TAME + SGT | Read-side mechanism only |
-| C6 | C3 + TAME + ADM | Write-side mechanism only (memory scenario) |
-| **C7** | **C3 + TAME + SGT + ADM** | **Full CostRAG** |
+| C4 | C3 + Controller-basic (no SGT, no ADM) | Controller baseline |
+| C5 | C3 + Controller + SGT | Read-side mechanism only |
+| C6 | C3 + Controller + ADM | Write-side mechanism only (memory scenario) |
+| **C7** | **C3 + Controller + SGT + ADM** | **Full CostRAG** |
 
 ADM (C6/C7) is active only on the long-conversation (memory) scenario; on long-document datasets C6 ≡ C4 and C7 ≡ C5 (§4.2).
 
@@ -491,7 +491,7 @@ MemoryBank (baseline)        ┘
 C0 flat dense
 C1 RAPTOR
 C3 Hybrid-2ch
-C4 +TAME
+C4 +Controller
 C5 +SGT
 C6 +ADM
 C7 +Both              ← bolded main result
@@ -554,7 +554,7 @@ The existing draft (`../latex/main.tex`) is preserved as the **starting point**.
 | §1 Intro | Re-written around cost-stratification thesis |
 | §2 Related Work | Add EACL 2024 expansion-fails, FrugalGPT, LazyGraphRAG; academic memory baselines (A-MEM, MemGPT, MemoryBank) |
 | §3 Hybrid RAPTOR | §3 becomes "2-channel weakest-link admission" (`min(sem, kw)`); the answerability channel is dropped |
-| §4 TAME | Add SGT as §4.2 sub-section; ADM as §4.3 sub-section |
+| §4 Controller | Add SGT as §4.2 sub-section; ADM as §4.3 sub-section |
 | §5 Experiments | Full re-execution under CostRAG protocol with $ accounting |
 | §6 Limitations | Promote token-accounting protocol from Limitations to a Methodology section |
 | §7 Conclusion | Lead with cost-stratification thesis + mechanism decomposition (free signals + lazy materialization) |

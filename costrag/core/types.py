@@ -136,7 +136,7 @@ class ChannelScore:
 
 
 class Action(str, Enum):
-    """The TAME controller's action set.
+    """The CostRAG controller's action set.
 
     * ``READ_BREADTH`` re-runs retrieval and reads new candidates into X.
     * ``READ_DEPTH`` reads the frontier and follows links (ADM trigger).

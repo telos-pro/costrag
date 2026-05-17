@@ -15,7 +15,7 @@ CostRAG 是一个面向**长文档 / 长对话 QA** 的 RAG 参考实现，核�
 
 | 机制 | 缩写 | 攻击的成本端 | 廉价信号 | 被门控的昂贵动作 |
 |---|---|---|---|---|
-| Score-Gated Termination | **SGT** | 读侧 (planner / generator) | 二通道 min-fusion 分数分布 | TAME 控制器的 planner LLM 调用 |
+| Score-Gated Termination | **SGT** | 读侧 (planner / generator) | 二通道 min-fusion 分数分布 | CostRAG 控制器的 planner LLM 调用 |
 | Access-Driven Materialization | **ADM** | 写侧 (memory note 构建) | 节点访问 / `READ_DEPTH` 命中 | A-MEM link-relation judgment |
 
 ---
@@ -36,7 +36,7 @@ CostRAG 是一个面向**长文档 / 长对话 QA** 的 RAG 参考实现，核�
              ▼                                             ▼
    ┌─────────────────────┐                       ┌─────────────────────┐
    │  costrag.controller │  ◀── 控制器主循环 ───▶ │   costrag.index     │
-   │  TAME loop          │                       │   Tree + MemStore   │
+   │  CostRAG loop       │                       │   Tree + MemStore   │
    │  ├ ScoreGate (SGT)  │                       │   ├ retriever (P0!) │
    │  ├ Planner (LLM)    │                       │   └ materialize     │
    │  └ guards           │                       └─────────────────────┘
@@ -126,7 +126,7 @@ CostRAG 是一个面向**长文档 / 长对话 QA** 的 RAG 参考实现，核�
 - `stage_tag(name)` / `query_context(qid)`: 线程局部上下文管理器，可重入嵌套。
 - `attributor.summary(records, resolved)`: 计算 `dollars_per_resolved` 等头条指标。
 
-### 2.4 `costrag.controller` — TAME 主循环 + SGT 前置过滤
+### 2.4 `costrag.controller` — CostRAG 控制器主循环 + SGT 前置过滤
 
 控制器每轮做四件事:
 

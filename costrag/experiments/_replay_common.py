@@ -12,9 +12,11 @@ from __future__ import annotations
 import os
 import statistics
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from costrag.data.eval import bert_f1, exact_match, rouge_2, rouge_l, sbert_sim, token_f1
+from costrag.eval.stats import bootstrap_ci, bootstrap_diff_ci, fmt_ci
 from costrag.instrumentation import attributor
 
 # LoCoMo QA category id -> human-readable name (see locomo_loader docstring).
@@ -57,6 +59,45 @@ def fmt(value: float | None) -> str:
     return f"{value:.4f}" if value is not None else "-"
 
 
+# Display name for the "ours" pipeline in result tables. The internal
+# method key stays "ours" everywhere (runner dispatch, headline_comparison);
+# only the rendered table cell uses the paper-facing name, bolded.
+_OURS_DISPLAY = "CostRAG"
+
+
+def _method_cell(method: str) -> str:
+    """Render the Method-column cell: the 'ours' pipeline shows as a bold
+    ``**CostRAG**`` (paper name); every baseline shows its plain key."""
+    return f"**{_OURS_DISPLAY}**" if method == "ours" else method
+
+
+def _write_table(table_path: Path, columns: list[str], row: list[str]) -> Path:
+    """Append ``row`` to a markdown table at ``table_path``.
+
+    Appends if the file already opens with a header matching ``columns``;
+    otherwise (new file, or a stale schema) the table is rebuilt. Shared
+    by the full summary table and the compact table.
+    """
+    table_path.parent.mkdir(parents=True, exist_ok=True)
+    header = "| " + " | ".join(columns) + " |"
+    sep = "| " + " | ".join("---" for _ in columns) + " |"
+    line = "| " + " | ".join(row) + " |"
+
+    existing = ""
+    append_to_existing = False
+    if table_path.exists():
+        existing = table_path.read_text(encoding="utf-8").rstrip("\n")
+        if existing.splitlines()[:1] == [header]:
+            append_to_existing = True
+
+    if append_to_existing:
+        new_text = existing + "\n" + line + "\n"
+    else:
+        new_text = "\n".join([header, sep, line]) + "\n"
+    table_path.write_text(new_text, encoding="utf-8")
+    return table_path
+
+
 def score_prediction(prediction: str, qa, embedder) -> dict:
     """Compute the six per-question metrics for one prediction.
 
@@ -71,6 +112,71 @@ def score_prediction(prediction: str, qa, embedder) -> dict:
         "bert_f1": bert_f1(prediction, qa.references),
         "sbert_sim": sbert_sim(prediction, qa.references, embedder),
     }
+
+
+def judge_results(results: list[dict], judge, workers: int = 16) -> None:
+    """Score each result row with the LLM judge, in place.
+
+    Adds ``judge_correct`` (bool) and ``judge_reason`` (str) to every row.
+    Verdicts are cached on disk by the judge, so this is cheap on re-runs.
+    Errored / empty predictions are scored incorrect without an LLM call.
+    """
+    def _one(r: dict) -> None:
+        verdict = judge.judge(
+            r["question"],
+            r.get("gold", ""),
+            r.get("prediction", ""),
+            errored=bool(r.get("errored")),
+        )
+        r["judge_correct"] = bool(verdict["correct"])
+        r["judge_reason"] = verdict.get("reason", "")
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        list(pool.map(_one, results))
+
+
+def _judge_acc(rows: list[dict]) -> float | None:
+    """Mean LLM-judge accuracy over rows carrying a ``judge_correct`` field."""
+    vals = [1.0 if r.get("judge_correct") else 0.0 for r in rows if "judge_correct" in r]
+    return statistics.fmean(vals) if vals else None
+
+
+def headline_comparison(
+    results_by_method: dict[str, list[dict]],
+    *,
+    ours_key: str = "ours",
+) -> None:
+    """Print the headline (ours - best baseline) judge-accuracy gap with CI.
+
+    The difference is paired by ``qa_id`` so the bootstrap CI is valid; a CI
+    excluding 0 means the gap is significant at 95%.
+    """
+    if ours_key not in results_by_method:
+        return
+    ours = {r["qa_id"]: r for r in results_by_method[ours_key]}
+    if not ours or "judge_correct" not in next(iter(ours.values())):
+        return
+
+    print("\n=== headline: ours vs. best baseline (LLM-judge accuracy) ===")
+    best_name, best_acc = None, -1.0
+    for name, rows in results_by_method.items():
+        if name == ours_key:
+            continue
+        acc = _judge_acc(rows)
+        if acc is not None and acc > best_acc:
+            best_name, best_acc = name, acc
+    if best_name is None:
+        return
+
+    base = {r["qa_id"]: r for r in results_by_method[best_name]}
+    shared = sorted(set(ours) & set(base))
+    a = [1.0 if ours[q].get("judge_correct") else 0.0 for q in shared]
+    b = [1.0 if base[q].get("judge_correct") else 0.0 for q in shared]
+    diff, lo, hi = bootstrap_diff_ci(a, b)
+    sig = "significant" if (lo > 0 or hi < 0) else "NOT significant"
+    print(f"  ours:           {_judge_acc(results_by_method[ours_key]):.4f}")
+    print(f"  best baseline:  {best_name}  {best_acc:.4f}")
+    print(f"  diff (paired n={len(shared)}): {diff:+.4f}  95% CI {fmt_ci(lo, hi)}  [{sig}]")
 
 
 def run_cost(usage_path: Path) -> tuple[float, float]:
@@ -116,7 +222,24 @@ def report(
     print(f"errored:   {len(errored_results)} (excluded from metric means)")
     print(f"scored:    {len(scored)}")
     print(f"abstained: {abstained}")
-    print(f"overall token-F1:  {overall:.4f}")
+
+    # Primary metric: LLM-judge accuracy (EVAL.md §5). Reported over ALL
+    # results (errored/empty predictions count as incorrect, not excluded).
+    if any("judge_correct" in r for r in results):
+        jvals = [1.0 if r.get("judge_correct") else 0.0 for r in results]
+        lo, hi = bootstrap_ci(jvals)
+        print(f"PRIMARY  judge accuracy: {statistics.fmean(jvals):.4f}  "
+              f"95% CI {fmt_ci(lo, hi)}")
+        jby_cat: dict[int, list[float]] = defaultdict(list)
+        for r in results:
+            jby_cat[r["category"]].append(1.0 if r.get("judge_correct") else 0.0)
+        for cat in sorted(jby_cat):
+            v = jby_cat[cat]
+            name = _CATEGORY_NAMES.get(cat, str(cat))
+            print(f"  judge acc cat {cat} ({name}): n={len(v):4d}  "
+                  f"{statistics.fmean(v):.4f}")
+
+    print(f"overall token-F1:  {overall:.4f}  (secondary)")
     for key, label in (
         ("exact_match", "exact-match"),
         ("rouge_l", "ROUGE-L    "),
@@ -132,7 +255,12 @@ def report(
     total_cost, total_llm_s = run_cost(usage_path)
     n = len(results)
     print(f"cost: ${total_cost:.4f} (${total_cost / n:.4f}/q)  " if n else "cost: $0", end="")
-    print(f"LLM time: {total_llm_s:.1f}s ({total_llm_s / n:.2f}s/q)" if n else "")
+    print(
+        f"LLM latency: {total_llm_s / n:.2f}s/query "
+        f"(mean sum of in-call API durations per query)"
+        if n
+        else ""
+    )
     print(f"results:   {results_path}")
     print(f"token log: {usage_path}")
 
@@ -143,6 +271,7 @@ def report(
 # baseline / amem / costrag rows.
 _SUMMARY_COLUMNS = [
     "Timestamp",
+    "Backbone",
     "Method",
     "Model",
     "L_max",
@@ -150,9 +279,10 @@ _SUMMARY_COLUMNS = [
     "Scored",
     "Abstain",
     "Error",
-    *[f"{name} F1" for name in _CATEGORY_NAMES.values()],
+    "Judge Acc",
+    "Judge Acc 95%CI",
+    *[f"{name} JAcc" for name in _CATEGORY_NAMES.values()],
     "Overall F1",
-    "F1 Std",
     "EM",
     "ROUGE-L",
     "ROUGE-2",
@@ -160,10 +290,40 @@ _SUMMARY_COLUMNS = [
     "SBERT-Sim",
     "Cost $",
     "$/Query",
-    "LLM s",
-    "LLM s/Q",
+    "LLM Latency/Q (s)",
     "Results",
 ]
+
+
+# Compact table: a narrow, paper-facing view kept alongside the full
+# summary table. Same one-row-per-run model, but only the core metrics
+# (primary judge accuracy + headline cost/latency + per-category ROUGE-L)
+# so the headline comparison is readable at a glance.
+_COMPACT_COLUMNS = [
+    "Timestamp",
+    "Backbone",
+    "Method",
+    "Model",
+    "Judge Acc",
+    "Judge Acc 95%CI",
+    "Overall F1",
+    "$/Query",
+    "LLM Latency/Q (s)",
+    "Multi-Hop ROUGE-L",
+    "Temporal ROUGE-L",
+    "Open-Domain ROUGE-L",
+    "Adversarial ROUGE-L",
+]
+
+# Per-category ROUGE-L columns of the compact table (LoCoMo category id ->
+# column label). Single-Hop (category 4) is intentionally omitted to keep
+# the compact table narrow.
+_COMPACT_CATEGORIES: dict[int, str] = {
+    1: "Multi-Hop",
+    2: "Temporal",
+    3: "Open-Domain",
+    5: "Adversarial",
+}
 
 
 def write_summary_table(
@@ -175,15 +335,17 @@ def write_summary_table(
     stamp: str,
     results_path: Path,
     usage_path: Path,
+    backbone: str = "-",
     table_path: Path | None = None,
 ) -> Path:
     """Append one row summarizing this run to ``runs/summary_table.md``.
 
+    The primary metric is LLM-judge accuracy (overall + per category + a 95%
+    bootstrap CI); token-F1 / ROUGE / BERT are kept as secondary columns.
+
     ``table_path`` defaults to the fixed ``<repo>/runs/summary_table.md``;
     tests pass a tmp path. If the file exists with a header that does not
-    match the current schema (e.g. a pre-Method-column table), it is
-    rebuilt from scratch — the schema change is intentional and the old
-    rows are discarded.
+    match the current schema, it is rebuilt from scratch.
     """
     if table_path is None:
         table_path = _REPO_ROOT / "runs" / "summary_table.md"
@@ -195,39 +357,40 @@ def write_summary_table(
 
     f1s = [r["token_f1"] for r in scored]
     overall = statistics.mean(f1s) if f1s else 0.0
-    f1_std = statistics.stdev(f1s) if len(f1s) > 1 else 0.0
 
-    by_cat: dict[int, list[float]] = defaultdict(list)
-    for r in scored:
-        by_cat[r["category"]].append(r["token_f1"])
+    # Primary metric: judge accuracy over ALL results (errored = incorrect).
+    has_judge = any("judge_correct" in r for r in results)
+    jvals = [1.0 if r.get("judge_correct") else 0.0 for r in results]
+    judge_acc = statistics.fmean(jvals) if (has_judge and jvals) else None
+    judge_ci = bootstrap_ci(jvals) if (has_judge and len(jvals) > 1) else None
+
+    jby_cat: dict[int, list[float]] = defaultdict(list)
+    for r in results:
+        jby_cat[r["category"]].append(1.0 if r.get("judge_correct") else 0.0)
 
     total_cost, total_llm_s = run_cost(usage_path)
-    # $/Query and LLM s/Q use the number of QA actually run as the
-    # denominator — NOT the attributor's per-query-bucket figure, which
-    # would divide by an extra synthetic "__ingest__" bucket and differ
-    # across methods. Keeps the denominator identical (= len(results))
-    # for baseline / amem / ours. Both totals include ingest, so a
-    # method with heavy ingest (A-MEM) honestly shows a higher s/Q.
     n = len(results)
     cost_per_q = total_cost / n if n else 0.0
     llm_s_per_q = total_llm_s / n if n else 0.0
 
-    def cat_cell(cat: int) -> str:
-        vals = by_cat.get(cat)
-        return f"{statistics.mean(vals):.4f}" if vals else "-"
+    def jcat_cell(cat: int) -> str:
+        vals = jby_cat.get(cat)
+        return f"{statistics.fmean(vals):.4f}" if vals else "-"
 
     row = [
         stamp,
-        method,
+        backbone,
+        _method_cell(method),
         model,
         str(l_max),
         str(len(results)),
         str(len(scored)),
         str(abstained),
         str(len(errored)),
-        *[cat_cell(c) for c in _CATEGORY_NAMES],
+        f"{judge_acc:.4f}" if judge_acc is not None else "-",
+        fmt_ci(*judge_ci) if judge_ci is not None else "-",
+        *[jcat_cell(c) for c in _CATEGORY_NAMES],
         f"{overall:.4f}",
-        f"{f1_std:.4f}",
         fmt(mean([r.get("exact_match") for r in scored])),
         fmt(mean([r.get("rouge_l") for r in scored])),
         fmt(mean([r.get("rouge_2") for r in scored])),
@@ -235,27 +398,65 @@ def write_summary_table(
         fmt(mean([r.get("sbert_sim") for r in scored])),
         f"${total_cost:.4f}",
         f"${cost_per_q:.4f}",
-        f"{total_llm_s:.1f}",
         f"{llm_s_per_q:.2f}",
         results_path.name,
     ]
+    return _write_table(table_path, _SUMMARY_COLUMNS, row)
 
-    header = "| " + " | ".join(_SUMMARY_COLUMNS) + " |"
-    sep = "| " + " | ".join("---" for _ in _SUMMARY_COLUMNS) + " |"
-    line = "| " + " | ".join(row) + " |"
 
-    # Append if the file already has a header matching the current schema;
-    # otherwise rebuild (new file, or an old table with a stale schema).
-    append_to_existing = False
-    existing = ""
-    if table_path.exists():
-        existing = table_path.read_text(encoding="utf-8").rstrip("\n")
-        if existing.splitlines()[:1] == [header]:
-            append_to_existing = True
+def write_compact_table(
+    results: list[dict],
+    *,
+    method: str,
+    model: str,
+    stamp: str,
+    usage_path: Path,
+    backbone: str = "-",
+    table_path: Path | None = None,
+) -> Path:
+    """Append one row to the compact table (``runs/summary_compact.md``).
 
-    if append_to_existing:
-        new_text = existing + "\n" + line + "\n"
-    else:
-        new_text = "\n".join([header, sep, line]) + "\n"
-    table_path.write_text(new_text, encoding="utf-8")
-    return table_path
+    The compact table is the narrow, paper-facing companion of the full
+    ``summary_table.md``: it keeps only the core metrics — primary LLM-judge
+    accuracy (+95% CI), token-F1, ``$/query``, per-query LLM latency, and
+    per-category ROUGE-L. See ``METRICS.md`` for column definitions.
+
+    ``table_path`` defaults to the fixed ``<repo>/runs/summary_compact.md``;
+    callers pass a local path for smoke runs (and tests a tmp path).
+    """
+    if table_path is None:
+        table_path = _REPO_ROOT / "runs" / "summary_compact.md"
+
+    scored = [r for r in results if not r.get("errored")]
+
+    f1s = [r["token_f1"] for r in scored]
+    overall = statistics.mean(f1s) if f1s else 0.0
+
+    has_judge = any("judge_correct" in r for r in results)
+    jvals = [1.0 if r.get("judge_correct") else 0.0 for r in results]
+    judge_acc = statistics.fmean(jvals) if (has_judge and jvals) else None
+    judge_ci = bootstrap_ci(jvals) if (has_judge and len(jvals) > 1) else None
+
+    total_cost, total_llm_s = run_cost(usage_path)
+    n = len(results)
+    cost_per_q = total_cost / n if n else 0.0
+    llm_s_per_q = total_llm_s / n if n else 0.0
+
+    # Per-category ROUGE-L over scored rows.
+    rouge_by_cat: dict[int, list[float]] = defaultdict(list)
+    for r in scored:
+        rouge_by_cat[r["category"]].append(r.get("rouge_l"))
+
+    row = [
+        stamp,
+        backbone,
+        _method_cell(method),
+        model,
+        f"{judge_acc:.4f}" if judge_acc is not None else "-",
+        fmt_ci(*judge_ci) if judge_ci is not None else "-",
+        f"{overall:.4f}",
+        f"${cost_per_q:.4f}",
+        f"{llm_s_per_q:.2f}",
+        *[fmt(mean(rouge_by_cat.get(c, []))) for c in _COMPACT_CATEGORIES],
+    ]
+    return _write_table(table_path, _COMPACT_COLUMNS, row)

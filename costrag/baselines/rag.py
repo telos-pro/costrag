@@ -7,7 +7,7 @@ Two methods, distinguished only by their retriever:
   controller, no memory metadata.
 * :class:`HybridRAG` (``hybrid-rag``) — CostRAG's two-channel
   semantic+keyword min-fusion retriever (``MemoryStore.retrieve``)
-  without the TAME controller / SGT gate / ADM. This is effectively the
+  without the CostRAG controller / SGT gate / ADM. This is effectively the
   **controller ablation of "ours"**: it isolates how much the test-time
   controller adds on top of CostRAG's own retriever.
 
@@ -110,7 +110,7 @@ class DenseRAG(_RAGBase):
 
 class HybridRAG(_RAGBase):
     """CostRAG's two-channel (semantic + keyword) min-fusion retriever
-    without the TAME controller — the controller-ablation of "ours"."""
+    without the CostRAG controller — the controller-ablation of "ours"."""
 
     name = "hybrid-rag"
 

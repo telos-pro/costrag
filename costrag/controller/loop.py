@@ -1,4 +1,4 @@
-"""TAME main loop with SGT prefilter.
+"""CostRAG controller main loop with SGT prefilter.
 
 This is the glue: it ties together the gate (SGT), the index (with ADM
 scheduling), the planner (LLM fallback), the generator (final answer),
@@ -50,7 +50,7 @@ def _default_merge(old_x: str, new_obs: str) -> str:
     return f"{old_x}\n---\n{new_obs}"
 
 
-class TAMEController:
+class CostRAGController:
     """The test-time controller.
 
     Parameters
