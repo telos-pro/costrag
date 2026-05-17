@@ -14,6 +14,7 @@ pricing, ``api_model="deepseek-chat"`` for the request.
 from __future__ import annotations
 
 import os
+import random
 import time
 from typing import Optional
 
@@ -66,6 +67,22 @@ def _is_transient(exc: Exception) -> bool:
     return any(marker in text for marker in _TRANSIENT_MARKERS)
 
 
+def _retry_delay(exc: Exception, attempt: int) -> float:
+    """Backoff before retry ``attempt``: honour ``Retry-After`` if present,
+    else exponential backoff with full jitter, capped at 60s."""
+    # Providers (notably OpenAI on 429) often return a Retry-After header.
+    retry_after = getattr(exc, "response", None)
+    if retry_after is not None:
+        try:
+            hdr = retry_after.headers.get("retry-after")
+            if hdr is not None:
+                return min(60.0, max(1.0, float(hdr)))
+        except (AttributeError, ValueError, TypeError):
+            pass
+    ceiling = min(60.0, 2.0 ** attempt)
+    return random.uniform(1.0, ceiling)
+
+
 class OpenAIClient(LLMClient):
     """Instrumented chat-completions client for OpenAI-compatible APIs.
 
@@ -81,6 +98,9 @@ class OpenAIClient(LLMClient):
     default_temperature: Sampling temperature unless overridden.
     max_retries        : Bounded retries on transient API failures
                          (timeouts, 5xx, rate limits) with exponential backoff.
+    extra_body         : Provider-specific request fields merged into every
+                         call (e.g. DeepSeek V4 ``{"thinking": {"type":
+                         "disabled"}}`` to force Non-Thinking mode).
     """
 
     def __init__(
@@ -93,7 +113,8 @@ class OpenAIClient(LLMClient):
         base_url: Optional[str] = None,
         default_max_tokens: int = 1024,
         default_temperature: float = 0.7,
-        max_retries: int = 5,
+        max_retries: int = 8,
+        extra_body: Optional[dict] = None,
     ) -> None:
         super().__init__(model=model, token_log=token_log)
         try:
@@ -110,6 +131,7 @@ class OpenAIClient(LLMClient):
         self.default_max_tokens = default_max_tokens
         self.default_temperature = default_temperature
         self.max_retries = max_retries
+        self.extra_body = extra_body
         self._client = OpenAI(api_key=key, base_url=base_url)
 
     def _raw_call(self, prompt: str, **kwargs) -> tuple[str, Usage]:
@@ -121,19 +143,25 @@ class OpenAIClient(LLMClient):
         """
         system = kwargs.get("system", "You are a helpful, precise assistant.")
         max_tokens = kwargs.get("max_tokens", self.default_max_tokens)
+        is_reasoning = _is_reasoning_model(self.model, self.api_model)
         # Reasoning models (gpt-5 family, o-series) reject ``max_tokens`` and
         # require ``max_completion_tokens``; non-reasoning models keep
         # ``max_tokens``. Emit the correct param name for this model.
-        token_param = (
-            "max_completion_tokens"
-            if _is_reasoning_model(self.model, self.api_model)
-            else "max_tokens"
-        )
+        token_param = "max_completion_tokens" if is_reasoning else "max_tokens"
         req: dict = {
             "model": self.api_model,
             token_param: max_tokens,
-            "temperature": kwargs.get("temperature", self.default_temperature),
         }
+        # Reasoning models only support the default temperature (1) and
+        # reject an explicit value — omit the param for them entirely.
+        if not is_reasoning:
+            req["temperature"] = kwargs.get("temperature", self.default_temperature)
+        # ``reasoning_effort`` (gpt-5 family): "minimal" slashes hidden
+        # reasoning tokens — appropriate for simple classification (e.g. the
+        # LLM judge), and the lever that keeps judge token volume down.
+        effort = kwargs.get("reasoning_effort")
+        if effort and is_reasoning:
+            req["reasoning_effort"] = effort
         if kwargs.get("json_mode"):
             # OpenAI's JSON mode requires the word "json" in the messages.
             system = system + " Respond ONLY with a single valid JSON object."
@@ -142,6 +170,9 @@ class OpenAIClient(LLMClient):
             {"role": "system", "content": system},
             {"role": "user", "content": prompt},
         ]
+        if self.extra_body:
+            # Provider-specific fields (e.g. DeepSeek V4 thinking-mode toggle).
+            req["extra_body"] = self.extra_body
 
         resp = self._create_with_retry(req)
         text = resp.choices[0].message.content or ""
@@ -154,8 +185,9 @@ class OpenAIClient(LLMClient):
     def _create_with_retry(self, req: dict):
         """Issue the chat-completion request, retrying transient failures.
 
-        Exponential backoff (1s, 2s, 4s, ...); non-transient errors and the
-        final attempt's failure are re-raised so the caller still sees them.
+        Backoff is exponential with full jitter, capped at 60s, and honours a
+        ``Retry-After`` header when the provider supplies one (common on 429).
+        Non-transient errors and the final attempt's failure are re-raised.
         """
         attempt = 0
         while True:
@@ -165,4 +197,4 @@ class OpenAIClient(LLMClient):
                 attempt += 1
                 if attempt > self.max_retries or not _is_transient(exc):
                     raise
-                time.sleep(2.0 ** (attempt - 1))
+                time.sleep(_retry_delay(exc, attempt))

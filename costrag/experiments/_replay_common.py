@@ -114,31 +114,71 @@ def score_prediction(prediction: str, qa, embedder) -> dict:
     }
 
 
-def judge_results(results: list[dict], judge, workers: int = 16) -> None:
+def judge_results(results: list[dict], judge, workers: int = 6) -> int:
     """Score each result row with the LLM judge, in place.
 
-    Adds ``judge_correct`` (bool) and ``judge_reason`` (str) to every row.
-    Verdicts are cached on disk by the judge, so this is cheap on re-runs.
-    Errored / empty predictions are scored incorrect without an LLM call.
+    Adds ``judge_correct`` (bool, or ``None`` if the judge call itself
+    failed) and ``judge_reason`` (str) to every row. Verdicts are cached on
+    disk by the judge, so a re-run only re-judges rows still missing a
+    verdict. Errored / empty predictions are scored incorrect without an
+    LLM call.
+
+    A judge call that exhausts its retries must NOT sink the whole run
+    (answering is already done and on disk) — such rows get
+    ``judge_correct=None`` and are excluded from accuracy. Returns the
+    number of rows left un-judged.
     """
     def _one(r: dict) -> None:
-        verdict = judge.judge(
-            r["question"],
-            r.get("gold", ""),
-            r.get("prediction", ""),
-            errored=bool(r.get("errored")),
-        )
-        r["judge_correct"] = bool(verdict["correct"])
-        r["judge_reason"] = verdict.get("reason", "")
+        try:
+            verdict = judge.judge(
+                r["question"],
+                r.get("gold", ""),
+                r.get("prediction", ""),
+                errored=bool(r.get("errored")),
+            )
+            r["judge_correct"] = bool(verdict["correct"])
+            r["judge_reason"] = verdict.get("reason", "")
+        except Exception as exc:  # noqa: BLE001 - run must survive judge failures
+            r["judge_correct"] = None
+            r["judge_reason"] = f"judge call failed: {exc!r}"
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         list(pool.map(_one, results))
+    failed = sum(1 for r in results if r.get("judge_correct") is None)
+    if failed:
+        print(
+            f"  WARNING: {failed} rows un-judged (judge calls failed) — "
+            f"excluded from accuracy; re-run with --resume to fill them in."
+        )
+    return failed
 
 
 def _judge_acc(rows: list[dict]) -> float | None:
-    """Mean LLM-judge accuracy over rows carrying a ``judge_correct`` field."""
-    vals = [1.0 if r.get("judge_correct") else 0.0 for r in rows if "judge_correct" in r]
+    """Mean LLM-judge accuracy over rows with a valid (non-None) verdict."""
+    vals = [
+        1.0 if r["judge_correct"] else 0.0
+        for r in rows
+        if isinstance(r.get("judge_correct"), bool)
+    ]
     return statistics.fmean(vals) if vals else None
+
+
+def _judge_stats(rows: list[dict]) -> tuple[float | None, tuple | None, int]:
+    """Return ``(judge_acc, 95%CI, n_judged)`` over rows with a valid verdict.
+
+    ``judge_correct=None`` (the judge call itself failed) is excluded, so a
+    handful of failed judge calls do not silently depress accuracy.
+    """
+    vals = [
+        1.0 if r["judge_correct"] else 0.0
+        for r in rows
+        if isinstance(r.get("judge_correct"), bool)
+    ]
+    if not vals:
+        return None, None, 0
+    acc = statistics.fmean(vals)
+    ci = bootstrap_ci(vals) if len(vals) > 1 else (acc, acc)
+    return acc, ci, len(vals)
 
 
 def headline_comparison(
@@ -154,7 +194,9 @@ def headline_comparison(
     if ours_key not in results_by_method:
         return
     ours = {r["qa_id"]: r for r in results_by_method[ours_key]}
-    if not ours or "judge_correct" not in next(iter(ours.values())):
+    if not ours or not any(
+        isinstance(r.get("judge_correct"), bool) for r in ours.values()
+    ):
         return
 
     print("\n=== headline: ours vs. best baseline (LLM-judge accuracy) ===")
@@ -169,9 +211,18 @@ def headline_comparison(
         return
 
     base = {r["qa_id"]: r for r in results_by_method[best_name]}
-    shared = sorted(set(ours) & set(base))
-    a = [1.0 if ours[q].get("judge_correct") else 0.0 for q in shared]
-    b = [1.0 if base[q].get("judge_correct") else 0.0 for q in shared]
+    # Pair by qa_id; keep only pairs where BOTH rows have a valid verdict.
+    shared = sorted(
+        q
+        for q in (set(ours) & set(base))
+        if isinstance(ours[q].get("judge_correct"), bool)
+        and isinstance(base[q].get("judge_correct"), bool)
+    )
+    if not shared:
+        print("  (no commonly-judged questions — skipped)")
+        return
+    a = [1.0 if ours[q]["judge_correct"] else 0.0 for q in shared]
+    b = [1.0 if base[q]["judge_correct"] else 0.0 for q in shared]
     diff, lo, hi = bootstrap_diff_ci(a, b)
     sig = "significant" if (lo > 0 or hi < 0) else "NOT significant"
     print(f"  ours:           {_judge_acc(results_by_method[ours_key]):.4f}")
@@ -223,16 +274,20 @@ def report(
     print(f"scored:    {len(scored)}")
     print(f"abstained: {abstained}")
 
-    # Primary metric: LLM-judge accuracy (EVAL.md §5). Reported over ALL
-    # results (errored/empty predictions count as incorrect, not excluded).
-    if any("judge_correct" in r for r in results):
-        jvals = [1.0 if r.get("judge_correct") else 0.0 for r in results]
+    # Primary metric: LLM-judge accuracy (EVAL.md §5). Computed over rows
+    # with a valid verdict — errored/empty predictions are judged incorrect
+    # (not skipped); only rows whose judge CALL failed are excluded.
+    judged = [r for r in results if isinstance(r.get("judge_correct"), bool)]
+    if judged:
+        unjudged = len(results) - len(judged)
+        jvals = [1.0 if r["judge_correct"] else 0.0 for r in judged]
         lo, hi = bootstrap_ci(jvals)
+        suffix = f"  ({unjudged} un-judged, excluded)" if unjudged else ""
         print(f"PRIMARY  judge accuracy: {statistics.fmean(jvals):.4f}  "
-              f"95% CI {fmt_ci(lo, hi)}")
+              f"95% CI {fmt_ci(lo, hi)}  n={len(judged)}{suffix}")
         jby_cat: dict[int, list[float]] = defaultdict(list)
-        for r in results:
-            jby_cat[r["category"]].append(1.0 if r.get("judge_correct") else 0.0)
+        for r in judged:
+            jby_cat[r["category"]].append(1.0 if r["judge_correct"] else 0.0)
         for cat in sorted(jby_cat):
             v = jby_cat[cat]
             name = _CATEGORY_NAMES.get(cat, str(cat))
@@ -358,15 +413,15 @@ def write_summary_table(
     f1s = [r["token_f1"] for r in scored]
     overall = statistics.mean(f1s) if f1s else 0.0
 
-    # Primary metric: judge accuracy over ALL results (errored = incorrect).
-    has_judge = any("judge_correct" in r for r in results)
-    jvals = [1.0 if r.get("judge_correct") else 0.0 for r in results]
-    judge_acc = statistics.fmean(jvals) if (has_judge and jvals) else None
-    judge_ci = bootstrap_ci(jvals) if (has_judge and len(jvals) > 1) else None
+    # Primary metric: judge accuracy over rows with a valid verdict
+    # (errored/empty predictions are judged incorrect; only rows whose judge
+    # CALL failed are excluded).
+    judge_acc, judge_ci, _ = _judge_stats(results)
 
     jby_cat: dict[int, list[float]] = defaultdict(list)
     for r in results:
-        jby_cat[r["category"]].append(1.0 if r.get("judge_correct") else 0.0)
+        if isinstance(r.get("judge_correct"), bool):
+            jby_cat[r["category"]].append(1.0 if r["judge_correct"] else 0.0)
 
     total_cost, total_llm_s = run_cost(usage_path)
     n = len(results)
@@ -432,10 +487,7 @@ def write_compact_table(
     f1s = [r["token_f1"] for r in scored]
     overall = statistics.mean(f1s) if f1s else 0.0
 
-    has_judge = any("judge_correct" in r for r in results)
-    jvals = [1.0 if r.get("judge_correct") else 0.0 for r in results]
-    judge_acc = statistics.fmean(jvals) if (has_judge and jvals) else None
-    judge_ci = bootstrap_ci(jvals) if (has_judge and len(jvals) > 1) else None
+    judge_acc, judge_ci, _ = _judge_stats(results)
 
     total_cost, total_llm_s = run_cost(usage_path)
     n = len(results)

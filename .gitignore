@@ -182,7 +182,7 @@ notebooks/*.yaml
 *.db
 
 # local directories for testing
-eval/
+/eval/
 qdrant_storage/
 .crossnote
 testing.ipynb

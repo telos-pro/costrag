@@ -17,11 +17,15 @@ Larger-scale design (see ``runs/`` plan):
   ``--conv-index``). Removes the single-conversation cherry-picking critique.
 * **(method × conversation) parallelism** — all units are independent and
   run concurrently; one failing unit loses only that conversation.
-* **``--backbone {gpt-4o-mini,deepseek}``** — two pricing tiers.
+* **``--backbone``** — pricing-tier choice: ``gpt-4o-mini``, ``deepseek``
+  (V3.2), ``deepseek-v4-flash``, ``deepseek-v4-pro``.
 * **LLM-judge accuracy** — the pre-registered primary metric (``EVAL.md`` §5),
-  with a fixed ``gpt-4o`` judge, cached on disk; token-F1 stays as secondary.
+  with a fixed ``gpt-5`` judge, cached on disk; token-F1 stays as secondary.
 * **``--resume``** — skip (method, conversation) units already completed for
   the given ``--stamp``.
+* **``--judge-only``** — skip answering; judge + report an already-answered
+  run (by ``--stamp``). Decouples the slow, rate-limited judge phase from
+  answering; resumable via the on-disk verdict cache.
 
 Cheap smoke (a few cents)::
 
@@ -57,20 +61,48 @@ from costrag.instrumentation.token_log import TokenLog
 
 _METHODS = ("naive-rag", "hybrid-rag", "amem", "memgpt", "memorybank", "ours")
 
-# Two pricing tiers. DeepSeek is OpenAI-compatible, so the same
-# OpenAIClient drives it via base_url + api_model (DESIGN §7.3).
+# Pricing tiers. DeepSeek is OpenAI-compatible, so the same OpenAIClient
+# drives it via base_url + api_model (DESIGN §7.3). The DeepSeek V4 models
+# expose their model id directly (deepseek-chat/-reasoner are deprecated,
+# retired 2026-07-24) and default to Thinking mode — we force Non-Thinking
+# via extra_body so token counts / $ reflect the non-reasoning regime.
+_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+_V4_NON_THINKING = {"thinking": {"type": "disabled"}}
 _BACKBONES: dict[str, dict] = {
     "gpt-4o-mini": {
         "model": "gpt-4o-mini",
         "api_model": "gpt-4o-mini",
         "base_url": None,
         "key_env": "OPENAI_API_KEY",
+        "extra_body": None,
+    },
+    "gpt-4o": {
+        "model": "gpt-4o",
+        "api_model": "gpt-4o",
+        "base_url": None,
+        "key_env": "OPENAI_API_KEY",
+        "extra_body": None,
     },
     "deepseek": {
         "model": "deepseek-v3-2",
         "api_model": "deepseek-chat",
-        "base_url": "https://api.deepseek.com",
+        "base_url": _DEEPSEEK_BASE_URL,
         "key_env": "DEEPSEEK_API_KEY",
+        "extra_body": None,
+    },
+    "deepseek-v4-flash": {
+        "model": "deepseek-v4-flash",
+        "api_model": "deepseek-v4-flash",
+        "base_url": _DEEPSEEK_BASE_URL,
+        "key_env": "DEEPSEEK_API_KEY",
+        "extra_body": _V4_NON_THINKING,
+    },
+    "deepseek-v4-pro": {
+        "model": "deepseek-v4-pro",
+        "api_model": "deepseek-v4-pro",
+        "base_url": _DEEPSEEK_BASE_URL,
+        "key_env": "DEEPSEEK_API_KEY",
+        "extra_body": _V4_NON_THINKING,
     },
 }
 
@@ -179,6 +211,7 @@ def _run_one_unit(method, conv, args, out_dir, stamp, backbone):
         api_model=bk["api_model"],
         base_url=bk["base_url"],
         api_key=os.getenv(bk["key_env"]),
+        extra_body=bk.get("extra_body"),
     )
     embedder = SentenceTransformerEmbedder(args.embed_model)
 
@@ -238,6 +271,70 @@ def _merge_method(method, units, out_dir, stamp):
     return merged_results, merged_rp, merged_up
 
 
+def _load_units_from_disk(methods, conversations, out_dir, stamp):
+    """Reconstruct ``unit_results`` from per-unit result files already on disk.
+
+    Used by ``--judge-only``: the answering phase is skipped entirely and the
+    judge / report phase runs against a previously-answered run (identified
+    by ``--stamp``).
+    """
+    unit_results: dict[tuple[str, str], tuple] = {}
+    for method in methods:
+        for conv in conversations:
+            conv_id = str(conv.conv_id)
+            results_path, usage_path = _unit_paths(out_dir, method, conv_id, stamp)
+            if not results_path.exists():
+                continue
+            rows = [
+                json.loads(ln)
+                for ln in results_path.read_text(encoding="utf-8").splitlines()
+                if ln.strip()
+            ]
+            if rows:
+                unit_results[(method, conv_id)] = (
+                    conv_id,
+                    rows,
+                    results_path,
+                    usage_path,
+                )
+    return unit_results
+
+
+def _latest_stamp(out_dir: Path, backbone_model: str) -> str | None:
+    """Most recent run stamp in ``out_dir`` whose backbone matches.
+
+    Lets ``--resume`` / ``--judge-only`` continue the previous run of the
+    same backbone without the caller having to copy a ``--stamp`` by hand.
+    The backbone is identified from the ``model`` field of a unit usage log
+    (out_dir mixes runs of several backbones).
+    """
+    mtime_by_stamp: dict[str, float] = {}
+    for f in out_dir.glob("results-*-c*-*.jsonl"):
+        parts = f.stem.split("-")
+        if len(parts) < 4:
+            continue
+        stamp = "-".join(parts[-2:])
+        mtime_by_stamp[stamp] = max(
+            mtime_by_stamp.get(stamp, 0.0), f.stat().st_mtime
+        )
+    candidates: list[tuple[float, str]] = []
+    for stamp, mtime in mtime_by_stamp.items():
+        for u in sorted(out_dir.glob(f"usage-*-c*-{stamp}.jsonl")):
+            try:
+                first = u.open(encoding="utf-8").readline().strip()
+            except OSError:
+                continue
+            if not first:
+                continue
+            try:
+                if json.loads(first).get("model") == backbone_model:
+                    candidates.append((mtime, stamp))
+            except json.JSONDecodeError:
+                pass
+            break
+    return max(candidates)[1] if candidates else None
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="LoCoMo 6-method comparison (CostRAG)")
     ap.add_argument("--dataset", default=None, help="LoCoMo JSON (default: bundled locomo10)")
@@ -271,13 +368,31 @@ def main() -> None:
         default=0,
         help="parallel (method×conv) units (0 = auto: min(units, 16))",
     )
-    ap.add_argument("--stamp", default=None, help="run id (default: timestamp); reuse with --resume")
+    ap.add_argument(
+        "--stamp",
+        default=None,
+        help="run id (default: new timestamp). With --resume/--judge-only and "
+        "no --stamp, the most recent run of this backbone is auto-detected.",
+    )
     ap.add_argument(
         "--resume",
         action="store_true",
         help="skip (method, conversation) units already complete for --stamp",
     )
-    ap.add_argument("--judge-workers", type=int, default=16, help="parallel judge calls")
+    ap.add_argument("--judge-workers", type=int, default=6, help="parallel judge calls")
+    ap.add_argument(
+        "--judge-only",
+        action="store_true",
+        help="skip answering; only judge + report an already-answered run. "
+        "Auto-detects the latest stamp for the backbone (or pass --stamp). "
+        "Resumable: re-run to fill verdicts left un-judged.",
+    )
+    ap.add_argument(
+        "--predict-only",
+        action="store_true",
+        help="answer only; skip the judge + report phase. Pair with a later "
+        "--judge-only run for fully decoupled answering / judging.",
+    )
     ap.add_argument("--out", default="runs/compare")
     args = ap.parse_args()
 
@@ -288,16 +403,36 @@ def main() -> None:
 
     common.load_env()
     bk = _BACKBONES[args.backbone]
-    if not os.getenv(bk["key_env"]):
+    # The answering phase needs the backbone key; --judge-only does not
+    # (it only calls the judge, which uses OPENAI_API_KEY).
+    if not args.judge_only and not os.getenv(bk["key_env"]):
         raise SystemExit(
             f"backbone {args.backbone!r} needs ${bk['key_env']} — add it to .env"
         )
     # Anti-self-preference: the judge must not be the system's generator.
     assert_distinct(JUDGE_MODEL, bk["model"])
 
+    if args.judge_only and args.predict_only:
+        raise SystemExit("--judge-only and --predict-only are mutually exclusive")
+
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = args.stamp or time.strftime("%Y%m%d-%H%M%S")
+
+    # Stamp resolution: explicit --stamp wins; otherwise --resume/--judge-only
+    # auto-continue this backbone's most recent run; a plain run gets a new id.
+    if args.stamp:
+        stamp = args.stamp
+    elif args.resume or args.judge_only:
+        stamp = _latest_stamp(out_dir, bk["model"])
+        if stamp is None:
+            mode = "--judge-only" if args.judge_only else "--resume"
+            raise SystemExit(
+                f"{mode}: no previous {args.backbone!r} run found in {out_dir} — "
+                f"start a fresh run, or pass --stamp explicitly"
+            )
+        print(f"auto-resume: continuing most recent {args.backbone} run → stamp {stamp}")
+    else:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
 
     conversations = load_locomo(args.dataset)
     if args.conv_index is not None:
@@ -317,30 +452,51 @@ def main() -> None:
         f"{len(methods) * len(conversations)} units, {total_qa} QA/method"
     )
 
-    # Pre-warm the BERTScore model once, single-threaded (lazy process-global
-    # scorer would otherwise race across worker threads).
-    bert_f1("warm", ["up"])
-
-    # All (method, conversation) units are independent — each builds a fresh
-    # runner and its own instrumentation. Run them concurrently.
-    units = [(m, conv) for m in methods for conv in conversations]
-    workers = args.workers if args.workers > 0 else min(len(units), 16)
     unit_results: dict[tuple[str, str], tuple] = {}
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {
-            pool.submit(_run_one_unit, m, conv, args, out_dir, stamp, args.backbone): (
-                m,
-                str(conv.conv_id),
+    if args.judge_only:
+        # Skip answering entirely; load the already-answered run from disk.
+        unit_results = _load_units_from_disk(methods, conversations, out_dir, stamp)
+        if not unit_results:
+            raise SystemExit(
+                f"--judge-only: no result files for stamp {stamp!r} in {out_dir}"
             )
-            for m, conv in units
-        }
-        for fut in as_completed(futures):
-            m, cid = futures[fut]
-            try:
-                method, conv_id, rows, rp, up = fut.result()
-                unit_results[(method, conv_id)] = (conv_id, rows, rp, up)
-            except Exception as exc:  # one unit failing must not sink the rest
-                print(f"[{m}][conv {cid}] FAILED: {exc!r}")
+        rows_n = sum(len(v[1]) for v in unit_results.values())
+        print(
+            f"judge-only: loaded {len(unit_results)} units / {rows_n} answered "
+            f"rows from disk — skipping the answering phase"
+        )
+    else:
+        # Pre-warm the BERTScore model once, single-threaded (lazy
+        # process-global scorer would otherwise race across worker threads).
+        bert_f1("warm", ["up"])
+
+        # All (method, conversation) units are independent — each builds a
+        # fresh runner and its own instrumentation. Run them concurrently.
+        units = [(m, conv) for m in methods for conv in conversations]
+        workers = args.workers if args.workers > 0 else min(len(units), 16)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(
+                    _run_one_unit, m, conv, args, out_dir, stamp, args.backbone
+                ): (m, str(conv.conv_id))
+                for m, conv in units
+            }
+            for fut in as_completed(futures):
+                m, cid = futures[fut]
+                try:
+                    method, conv_id, rows, rp, up = fut.result()
+                    unit_results[(method, conv_id)] = (conv_id, rows, rp, up)
+                except Exception as exc:  # one unit failing must not sink the rest
+                    print(f"[{m}][conv {cid}] FAILED: {exc!r}")
+
+    if args.predict_only:
+        done = sum(len(v[1]) for v in unit_results.values())
+        print(
+            f"\npredict-only: answered {len(unit_results)} units / {done} rows "
+            f"(stamp {stamp}). Judge later with:\n"
+            f"  --backbone {args.backbone} --stamp {stamp} --judge-only"
+        )
+        return
 
     # Build the cached LLM judge (its own TokenLog so judge $ stays off every
     # system's cost).
