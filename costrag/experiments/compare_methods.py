@@ -1,12 +1,16 @@
 """Head-to-head method comparison on LoCoMo.
 
-Runs four QA methods under one protocol, one metric set, and one cost
+Runs six QA methods under one protocol, one metric set, and one cost
 accounting, appending one ``runs/summary_table.md`` row per method:
 
 * ``naive-rag``  — pure dense (embedding-only) top-k retrieval + generation.
 * ``hybrid-rag`` — CostRAG's two-channel (semantic+keyword) retriever, no
   controller — the controller ablation of "ours".
 * ``amem``       — A-MEM agentic memory (vendored from ``references/A-mem``).
+* ``memgpt``     — MemGPT paged-virtual-context memory (minimal faithful
+  reimplementation; see ``baselines/memgpt_adapter.py``).
+* ``memorybank`` — MemoryBank hierarchical summarized memory (minimal
+  faithful reimplementation; see ``baselines/memorybank_adapter.py``).
 * ``ours``       — the full CostRAG TAME controller pipeline.
 
 Every method's LLM calls go through the instrumented ``OpenAIClient`` /
@@ -29,6 +33,8 @@ from pathlib import Path
 from costrag.backends.embedder import SentenceTransformerEmbedder
 from costrag.backends.openai_client import OpenAIClient
 from costrag.baselines.amem_adapter import AMem
+from costrag.baselines.memgpt_adapter import MemGPT
+from costrag.baselines.memorybank_adapter import MemoryBank
 from costrag.baselines.rag import DenseRAG, HybridRAG
 from costrag.controller.loop import TAMEController
 from costrag.core.gate import ScoreGate
@@ -40,7 +46,7 @@ from costrag.index.memory import MemoryStore
 from costrag.instrumentation.stage_tag import query_context
 from costrag.instrumentation.token_log import TokenLog
 
-_METHODS = ("naive-rag", "hybrid-rag", "amem", "ours")
+_METHODS = ("naive-rag", "hybrid-rag", "amem", "memgpt", "memorybank", "ours")
 
 
 class _OursRunner:
@@ -85,6 +91,14 @@ def _build_runner(method: str, conv, llm, embedder, args):
         return runner
     if method == "amem":
         runner = AMem(llm, top_k=args.top_k, model_name=args.embed_model)
+        runner.ingest(conv, args.turn_limit)
+        return runner
+    if method == "memgpt":
+        runner = MemGPT(llm, embedder, top_k=args.top_k)
+        runner.ingest(conv, args.turn_limit)
+        return runner
+    if method == "memorybank":
+        runner = MemoryBank(llm, embedder, top_k=args.top_k)
         runner.ingest(conv, args.turn_limit)
         return runner
     if method == "ours":
