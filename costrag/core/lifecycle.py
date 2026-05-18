@@ -1,29 +1,24 @@
 """Access-Driven Materialization (ADM).
 
-The ``MaterializationScheduler`` defers expensive write-side LLM calls
-(per-node question generation, per-note link relation judgment) until
-the corresponding node demonstrates value through actual access:
+The ``MaterializationScheduler`` defers A-MEM's per-note **link-relation
+judgment** until the controller selects the note as a ``READ_DEPTH``
+source — a single-hit trigger: depth selection is a strong signal that
+the controller has already judged the note worth following.
 
-* **Tree nodes**: question set Q_v is generated only when the node has
-  appeared in a retrieval shortlist ``k_mat`` times (default 2).
-* **Memory notes**: link relations are judged only when the controller
-  selects the note as a ``READ_DEPTH`` source (single-hit trigger).
+With the answerability channel dropped (DESIGN v0.2), ADM acts **only on
+memory-note links**; there is no tree-node materialization. ADM is a
+memory-scenario mechanism (DESIGN §4.2).
 
-The asymmetric trigger design — strong trigger (``k_mat=1``) for high-
-signal access events (depth selection), weak trigger (``k_mat≥2``) for
-low-signal events (shortlist hit) — is a CostRAG contribution. See
-DESIGN.md §4.3.
-
-This module is intentionally LLM-agnostic: the scheduler accepts an
-``LLMClient`` (or any callable matching the protocol) and emits stage-
-tagged calls via the standard cost-logging path.
+This module is intentionally LLM-agnostic: the scheduler accepts any
+object implementing ``_MaterializerLLM`` and emits stage-tagged calls via
+the standard cost-logging path.
 """
 
 from __future__ import annotations
 
 from typing import Callable, Protocol
 
-from costrag.core.types import MemoryNote, NodeState, TreeNode
+from costrag.core.types import MemoryNote, NodeState
 from costrag.instrumentation.stage_tag import stage_tag
 
 
@@ -35,10 +30,6 @@ from costrag.instrumentation.stage_tag import stage_tag
 class _MaterializerLLM(Protocol):
     """Minimal protocol required by ADM. Implemented by ``LLMClient``."""
 
-    def generate_questions(self, text: str, n: int = 5) -> list[str]: ...
-
-    def embed_batch(self, texts: list[str]) -> list[list[float]]: ...
-
     def judge_links(self, text: str, candidate_texts: list[str]) -> dict[str, str]: ...
 
 
@@ -48,76 +39,38 @@ class _MaterializerLLM(Protocol):
 
 
 class MaterializationScheduler:
-    """Decide when to invoke LLM materialization on a node or note.
+    """Decide when to invoke LLM link materialization on a memory note.
 
     Parameters
     ----------
-    llm           : An object implementing ``_MaterializerLLM``.
-    k_mat         : Threshold of retrieval hits before tree-node question
-                    materialization. Default 2.
-    n_questions   : Number of hypothetical questions to generate per
-                    node. Default 5.
-    enable_questions : If False, the answerability channel is *globally*
-                       ablated (no materialization ever happens for tree
-                       nodes). Set this based on the E1 result.
-    enable_links     : If False, link materialization is disabled
-                       entirely (memory notes never get LLM-judged
-                       relations).
+    llm          : An object implementing ``_MaterializerLLM``.
+    enable_links : If False, link materialization is disabled entirely
+                   (memory notes never get LLM-judged relations).
     """
 
-    def __init__(
-        self,
-        llm: _MaterializerLLM,
-        k_mat: int = 2,
-        n_questions: int = 5,
-        enable_questions: bool = True,
-        enable_links: bool = True,
-    ) -> None:
+    def __init__(self, llm: _MaterializerLLM, enable_links: bool = True) -> None:
         self.llm = llm
-        self.k_mat = k_mat
-        self.n_questions = n_questions
-        self.enable_questions = enable_questions
         self.enable_links = enable_links
 
-        # Counters useful for paper attribution and tests
+        # Counters useful for paper attribution and tests.
+        #
+        # Invariant: ``depth_total`` counts *every* READ_DEPTH access
+        # attempt handled by ``on_read_depth`` — regardless of whether
+        # links are enabled and regardless of whether the note was
+        # already materialized (re-hit). ``link_materializations`` counts
+        # only the first-time judge invocations. Hence
+        # ``link_materializations / depth_total`` is a well-defined
+        # materialization rate over all depth accesses.
+        #
+        # ``judge_remap_drops`` counts depth accesses where the LLM
+        # returned a number of judged keys != number of candidates
+        # (parse/truncation failure); such mismatches silently drop links
+        # in the remap below, so they are surfaced here for observability.
         self.stats = {
-            "question_materializations": 0,
             "link_materializations": 0,
-            "hits_total": 0,
             "depth_total": 0,
+            "judge_remap_drops": 0,
         }
-
-    # ------------------------------------------------------------------
-    # Tree node: question materialization
-    # ------------------------------------------------------------------
-
-    def on_hit(self, node: TreeNode) -> bool:
-        """Record a retrieval hit; materialize if the threshold is met.
-
-        Returns
-        -------
-        bool
-            True if this call materialized the node (LLM was invoked).
-            False if the node was already materialized, the threshold
-            was not yet reached, or the channel is globally disabled.
-        """
-        if not self.enable_questions:
-            return False
-        self.stats["hits_total"] += 1
-        node.hit_count += 1
-        if node.state == NodeState.MATERIALIZED:
-            return False
-        if node.hit_count < self.k_mat:
-            return False
-        # Materialize now (synchronous)
-        with stage_tag("qgen", node_id=node.id):
-            questions = self.llm.generate_questions(node.text, n=self.n_questions)
-            embeds = self.llm.embed_batch(questions)
-        node.questions = questions
-        node.question_embeds = embeds
-        node.state = NodeState.MATERIALIZED
-        self.stats["question_materializations"] += 1
-        return True
 
     # ------------------------------------------------------------------
     # Memory note: link materialization (triggered on READ_DEPTH)
@@ -130,24 +83,45 @@ class MaterializationScheduler:
     ) -> bool:
         """Materialize ``note.links`` if not yet done.
 
-        ``candidate_text_lookup`` is a callback to resolve a candidate
-        ID to its text. Decoupling allows the scheduler to remain
-        ignorant of the surrounding memory store API.
+        ``candidate_text_lookup`` resolves a candidate ID to its text,
+        keeping the scheduler ignorant of the memory store's API.
 
         Returns
         -------
         bool
             True if this call materialized the note's links.
         """
+        # Count every depth-read attempt before any early-out, so the
+        # counter has a consistent meaning (see __init__ invariant).
+        self.stats["depth_total"] += 1
         if not self.enable_links:
             return False
-        self.stats["depth_total"] += 1
         if note.links is not None:
             return False
+
         candidate_texts = [candidate_text_lookup(cid) for cid in note.candidates]
         with stage_tag("link_judge", note_id=note.id):
             judged = self.llm.judge_links(note.text, candidate_texts)
-        note.links = judged
+        # ``judge_links`` keys its result by candidate *index* ("0","1",...).
+        # Remap those to candidate note IDs, and drop "unrelated" links so
+        # READ_DEPTH only follows semantically meaningful neighbours.
+        #
+        # A judged-key count != candidate count signals a parse or
+        # output-truncation failure: some links are silently dropped by
+        # the remap. Record it so such failures are observable.
+        valid_keys = [
+            i for i in judged
+            if str(i).isdigit() and int(i) < len(note.candidates)
+        ]
+        if len(valid_keys) != len(note.candidates):
+            self.stats["judge_remap_drops"] += 1
+        note.links = {
+            note.candidates[int(i)]: rel
+            for i, rel in judged.items()
+            if str(i).isdigit()
+            and int(i) < len(note.candidates)
+            and rel != "unrelated"
+        }
         note.state = NodeState.MATERIALIZED
         self.stats["link_materializations"] += 1
         return True

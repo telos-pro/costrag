@@ -70,10 +70,35 @@ class Planner:
 
 
 def _parse(text: str) -> Action:
-    """Parse a free-text planner response into an Action."""
+    """Parse a free-text planner response into an Action.
+
+    Deterministic and robust to multi-action replies:
+
+    1. If the stripped/lowercased response is *exactly* an action value,
+       use it (the prompt asks for exactly one word).
+    2. Otherwise pick the action value whose mention occurs LAST in the
+       text — the model's final word is its actual decision; iterating
+       enum order would bias toward the enum-first action.
+    3. If no action value appears at all, fall back to a default.
+    """
     text = text.strip().lower()
+
+    # 1. Exact match.
     for a in Action:
-        if a.value in text:
+        if text == a.value:
             return a
-    # Defensive default
+
+    # 2. Last-mentioned action wins. Deterministic: on a tie at the same
+    #    index (impossible for distinct substrings) enum order breaks it.
+    best: Action | None = None
+    best_pos = -1
+    for a in Action:
+        pos = text.rfind(a.value)
+        if pos > best_pos:
+            best_pos = pos
+            best = a
+    if best is not None:
+        return best
+
+    # 3. Defensive default.
     return Action.READ_BREADTH

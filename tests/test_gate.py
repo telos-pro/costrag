@@ -15,8 +15,7 @@ def gate() -> ScoreGate:
 
 def _score(min_value: float) -> ChannelScore:
     """Helper: produce a score whose min-fusion is the given value."""
-    return ChannelScore(s_sem=min_value, s_kw=min_value + 0.05,
-                        s_ans=min_value + 0.10)
+    return ChannelScore(s_sem=min_value, s_kw=min_value + 0.05)
 
 
 class TestCalibrate:
@@ -87,6 +86,21 @@ class TestRules:
         decision = gate.decide(c_t, history, thr)
         assert decision.decisive
         assert decision.action == Action.ABSTAIN
+
+    def test_r2_uses_rrf_frontier_order_not_min_fusion_sort(self, gate: ScoreGate):
+        """R2 must evaluate the frontier *as given* (PR-RRF rank order),
+        not a min-fusion re-sort. A low-scoring candidate sitting in the
+        RRF top-k blocks saturation even if higher-scoring candidates
+        exist further down the frontier."""
+        c0 = [_score(0.4) for _ in range(10)]
+        thr = gate.calibrate(c0)
+        # RRF order: a weak candidate at rank 1, strong ones after it.
+        # The RRF top-3 = [0.05, 0.95, 0.95] → not all saturated → no R2.
+        # (A min-fusion re-sort would float the 0.95s up and wrongly fire.)
+        c_t = [_score(0.05)] + [_score(0.95) for _ in range(4)]
+        history = GateHistory(round=2, has_evidence=True)
+        decision = gate.decide(c_t, history, thr)
+        assert not decision.reason.startswith("R2")
 
     def test_r5_ambiguous_falls_through(self, gate: ScoreGate):
         c0 = [_score(0.4), _score(0.5), _score(0.6),

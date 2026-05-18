@@ -79,18 +79,29 @@ PREDICTIONS: list[Prediction] = [
 ]
 
 
-def verify(results: dict) -> list[tuple[str, bool, str]]:
+def verify(results: dict) -> list[tuple[str, str, str]]:
     """Run all predictions against the results dict.
+
+    Each prediction lands in one of three distinct states:
+
+    * ``"passed"``       — the predicate evaluated to True.
+    * ``"failed"``       — the predicate evaluated to False (falsified).
+    * ``"not_measured"`` — the required numbers were absent from
+      ``results`` (``KeyError``/``TypeError``). This is *not* a
+      falsification: the experiment simply hasn't produced that figure
+      yet. Conflating it with ``"failed"`` would report unmeasured
+      predictions as refuted.
 
     Returns
     -------
-    list[(prediction_id, passed, prediction_text)]
+    list[(prediction_id, status, prediction_text)]
+        ``status`` is one of ``"passed"`` / ``"failed"`` / ``"not_measured"``.
     """
-    out = []
+    out: list[tuple[str, str, str]] = []
     for p in PREDICTIONS:
         try:
-            passed = bool(p.predicate(results))
+            status = "passed" if bool(p.predicate(results)) else "failed"
         except (KeyError, TypeError):
-            passed = False
-        out.append((p.id, passed, p.text))
+            status = "not_measured"
+        out.append((p.id, status, p.text))
     return out

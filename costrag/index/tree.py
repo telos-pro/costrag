@@ -13,34 +13,49 @@ tree into ``TreeNode`` objects and runs its own two-channel
   own ``Embedder``, guaranteeing the query and the nodes share one
   encoder.
 
-NOTE: the precise RAPTOR constructor/keyword names are taken from the
-RAPTOR API survey; they are verified at end-to-end wiring time (skeleton
-P1, todo 8). If a name differs, only ``build`` needs adjusting.
+The RAPTOR API used here — ``RetrievalAugmentationConfig(embedding_model=,
+summarization_model=)``, ``RetrievalAugmentation(config=).add_documents``,
+``Tree.all_nodes`` / ``Tree.layer_to_nodes``, ``Node.text/index/children``
+— was verified against the package source in ``references/raptor/raptor``.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from typing import Optional
 
 from costrag.backends.base import LLMClient
 from costrag.backends.embedder import Embedder
 from costrag.core.lifecycle import MaterializationScheduler
-from costrag.core.types import ChannelScore, NodeState, TreeNode
+from costrag.core.types import ChannelScore, TreeNode
 from costrag.index.base import Index
 from costrag.index.retriever import Candidate, tokenize, two_channel_retrieve
 from costrag.instrumentation.stage_tag import stage_tag
 
-_DEFAULT_RAPTOR_ROOT = "/Users/george/Code/raptor/raptor"
+# The tree-retrieval RAPTOR package lives at ``references/raptor/raptor``;
+# ``references/raptor`` is the directory placed on sys.path so ``import
+# raptor`` resolves the package (which, being a package, takes precedence
+# over the unrelated ``raptor.py`` script co-located in that directory).
+_DEFAULT_RAPTOR_ROOT = str(
+    Path(__file__).resolve().parents[3] / "references" / "raptor"
+)
 
 
 def _import_raptor(root: str):
-    """Put the RAPTOR repo on ``sys.path`` and import the package."""
+    """Put the RAPTOR repo on ``sys.path`` and import the retrieval package."""
     if root not in sys.path:
         sys.path.insert(0, root)
     import raptor  # noqa: F401
 
+    if not hasattr(raptor, "RetrievalAugmentation"):
+        raise ImportError(
+            f"The 'raptor' package imported from {root!r} is not the "
+            f"tree-retrieval RAPTOR (no RetrievalAugmentation export). "
+            f"Set $COSTRAG_RAPTOR_ROOT to the directory containing the "
+            f"correct raptor package."
+        )
     return raptor
 
 
@@ -49,11 +64,11 @@ def _build_summarizer(llm: LLMClient):
     from raptor.SummarizationModels import BaseSummarizationModel
 
     class _CostRAGSummarizer(BaseSummarizationModel):
-        def summarize(self, context, max_tokens: int = 256) -> str:  # noqa: D102
+        def summarize(self, context, max_tokens: int = 256, **kwargs) -> str:  # noqa: D102
             with stage_tag("summary"):
                 return llm.call(
-                    "Write a concise summary of the following text:\n\n"
-                    + str(context),
+                    "Write a concise summary of the following text, "
+                    "keeping as many key details as possible:\n\n" + str(context),
                     max_tokens=max_tokens,
                 )
 
@@ -112,7 +127,10 @@ class TreeIndex(Index):
             for n in layer_nodes:
                 level[n.index] = layer
 
-        all_nodes = list(tree.all_nodes.values())
+        raw_nodes = tree.all_nodes
+        all_nodes = list(
+            raw_nodes.values() if isinstance(raw_nodes, dict) else raw_nodes
+        )
         # Re-embed node texts with our encoder (query/node encoder parity).
         embeds = self.embedder.embed([n.text for n in all_nodes])
         for n, emb in zip(all_nodes, embeds):
@@ -124,7 +142,6 @@ class TreeIndex(Index):
                 keywords=tokenize(n.text)[:16],
                 level=level.get(n.index, 0),
                 children=[str(c) for c in n.children],
-                state=NodeState.LIGHTWEIGHT,
             )
             self._order.append(nid)
 

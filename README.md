@@ -51,7 +51,7 @@ costrag report --runs runs/ --figure pareto --out figures/pareto.pdf
 costrag/
 ├── core/              # Protocol layer — no LLM deps
 ├── index/             # Hybrid RAPTOR tree + A-MEM memory store
-├── controller/        # TAME test-time controller with SGT prefilter
+├── controller/        # CostRAG controller with SGT prefilter
 ├── backends/          # LLM/embedder adapters + 2026 pricing table
 ├── instrumentation/   # JSONL token logging + cost attribution
 ├── data/              # Dataset loaders (LoCoMo, NarrativeQA, QASPER, QuALITY)

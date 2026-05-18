@@ -25,25 +25,28 @@ class Index(abc.ABC):
         exclude: Optional[set[str]] = None,
         scheduler: Optional[MaterializationScheduler] = None,
     ) -> list[tuple[str, ChannelScore]]:
-        """Retrieve top-k candidates with channel scores.
+        """Retrieve top-k candidates with two-channel scores.
 
         Implementation must:
 
-        1. Pre-filter to ``shortlist_n`` candidates using cheap channels
-           (semantic + keyword).
-        2. For each shortlist candidate, compute the answerability score
-           (triggering ADM materialization via ``scheduler`` if provided
-           and the channel is enabled).
-        3. Apply per-query min-max normalization.
-        4. Compute min-fusion and return top-k.
+        1. Score every (non-excluded) candidate on both channels —
+           semantic (dense cosine) and keyword (BM25). Both are LLM-free,
+           so there is no expensive stage to gate.
+        2. Apply per-query min-max normalization.
+        3. Combine by weakest-link min-fusion and return top-k.
 
         Parameters
         ----------
         query        : Query text.
         k            : Final top-k size.
-        shortlist_n  : Cheap-channel shortlist size.
+        shortlist_n  : Retained for backward compatibility — a **no-op**.
+                       It gated the now-removed answerability channel
+                       (DESIGN v0.2); both surviving channels are cheap.
         exclude      : Optional set of node IDs to exclude (e.g. already-read).
-        scheduler    : Optional ADM scheduler for on-the-fly materialization.
+        scheduler    : Accepted for interface uniformity but unused at
+                       query time — with the answerability channel
+                       dropped, ADM materializes only on ``READ_DEPTH``
+                       (see ``follow_links``).
 
         Returns
         -------

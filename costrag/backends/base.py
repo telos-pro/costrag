@@ -17,16 +17,14 @@ The two invariants enforced by this design:
 * **Every call carries a stage tag.** If none is active, the tag is
   ``"untagged"`` — but this should never happen in production code.
 
-Subclasses additionally implement convenience methods used by ADM:
+Subclasses additionally provide convenience methods:
 
-* ``generate_questions(text, n)`` — hypothetical question generation
-* ``embed_batch(texts)`` — batch embedding
-* ``judge_links(text, candidates)`` — link relation judgment
-* ``choose_action(state)`` — planner action selection
+* ``judge_links(text, candidates)`` — link relation judgment (ADM)
 * ``generate(query, context)`` — final answer generation
+* ``choose_action(state)`` — planner action selection (optional)
 
-Concrete implementations are in ``openai_client.py``, ``deepseek_client.py``,
-etc. A mock implementation suitable for tests is in this same module.
+Concrete implementations are in ``openai_client.py`` etc. A mock
+implementation suitable for tests is in this same module.
 """
 
 from __future__ import annotations
@@ -34,10 +32,12 @@ from __future__ import annotations
 import abc
 import json
 import time
+import warnings
 from dataclasses import dataclass
 from typing import Optional
 
 from costrag.backends.pricing import PRICING
+from costrag.backends.tier import ModelTier
 from costrag.instrumentation.stage_tag import current_stage_tag, current_query_id
 from costrag.instrumentation.token_log import CallRecord, TokenLog
 
@@ -77,6 +77,11 @@ class LLMClient(abc.ABC):
             )
         self.model = model
         self.token_log = token_log
+        # Number of times ``judge_links`` hit the JSON-parse fallback.
+        # A non-zero value means some link judgments degraded to
+        # all-"unrelated" and were NOT genuine results — surfaced here so
+        # malformed responses are observable rather than silent.
+        self.judge_links_parse_failures = 0
 
     # ------------------------------------------------------------------
     # The final ``call`` method — do NOT override
@@ -95,12 +100,18 @@ class LLMClient(abc.ABC):
         latency_ms = (time.time() - t0) * 1000.0
 
         tier = PRICING[self.model]["tier"]
+        # PRICING always stores a ModelTier enum; assert it rather than
+        # defensively coercing arbitrary types (the old hasattr branch
+        # was dead code).
+        assert isinstance(tier, ModelTier), (
+            f"PRICING[{self.model!r}]['tier'] must be a ModelTier, got {tier!r}"
+        )
         rec = CallRecord(
             timestamp=time.time(),
             query_id=current_query_id() or "untagged",
             stage=current_stage_tag() or "untagged",
             model=self.model,
-            tier=tier.value if hasattr(tier, "value") else str(tier),
+            tier=tier.value,
             tokens_in=usage.prompt_tokens,
             tokens_out=usage.completion_tokens,
             latency_ms=latency_ms,
@@ -122,21 +133,6 @@ class LLMClient(abc.ABC):
     # Convenience methods — concrete by default, override for efficiency
     # ------------------------------------------------------------------
 
-    def generate_questions(self, text: str, n: int = 5) -> list[str]:
-        """Generate ``n`` hypothetical questions for a node's text.
-
-        Used by ADM tree-node materialization. Default implementation
-        uses a simple prompt; subclasses may override.
-        """
-        prompt = (
-            f"Generate {n} diverse questions that the following passage "
-            f"can answer. One question per line, no numbering.\n\n"
-            f"PASSAGE:\n{text}\n\nQUESTIONS:"
-        )
-        completion = self.call(prompt, max_tokens=256)
-        lines = [l.strip("- •.").strip() for l in completion.split("\n") if l.strip()]
-        return lines[:n]
-
     def judge_links(
         self,
         text: str,
@@ -154,11 +150,22 @@ class LLMClient(abc.ABC):
             "unrelated}. Respond in JSON: {\"0\": \"...\", \"1\": \"...\", ...}\n\n"
             f"SOURCE:\n{text}\n\nCANDIDATES:\n{cands}\n\nJSON:"
         )
-        completion = self.call(prompt, max_tokens=256)
+        completion = self.call(prompt, max_tokens=256, json_mode=True)
         try:
             return json.loads(completion)
         except json.JSONDecodeError:
-            # Defensive fallback: mark all unrelated
+            # Defensive fallback: mark all unrelated. This is
+            # indistinguishable from a genuine all-"unrelated" result, so
+            # record and warn that a parse failure occurred — callers /
+            # experiments can inspect ``judge_links_parse_failures``.
+            self.judge_links_parse_failures += 1
+            warnings.warn(
+                f"judge_links: malformed JSON from model {self.model!r}; "
+                f"falling back to all-'unrelated' "
+                f"(parse_failures={self.judge_links_parse_failures})",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             return {str(i): "unrelated" for i in range(len(candidate_texts))}
 
     # The following are stubs — concrete subclasses or experiment-
@@ -171,18 +178,26 @@ class LLMClient(abc.ABC):
         )
 
     def generate(self, query: str, context: str) -> str:
-        """Final answer generation. Default implementation is straightforward."""
+        """Final answer generation.
+
+        Prompt kept byte-identical to ``baselines.rag.GEN_PROMPT`` so "ours"
+        and every baseline answer under the same instruction — a fair
+        comparison.
+        """
         prompt = (
-            f"Answer the question using only the context. Be concise.\n\n"
+            f"Answer the question using only the context below.\n"
+            f"Reply with a direct, concise answer — ideally a few words, at "
+            f"most one short sentence. State the relevant fact plainly; do "
+            f"not hedge, explain, or refuse when the context supports an "
+            f"answer. Questions may be phrased with a misleading premise — "
+            f"still answer with what the context actually says. Only reply "
+            f'"Not mentioned" if the context contains nothing relevant to '
+            f"the question.\n\n"
             f"CONTEXT:\n{context}\n\nQUESTION: {query}\n\nANSWER:"
         )
-        return self.call(prompt, max_tokens=512)
-
-    def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        """Batch embedding. Subclasses must override if they support it."""
-        raise NotImplementedError(
-            "embed_batch must be implemented (use a dedicated embedder client)"
-        )
+        # Greedy decoding for the answer: QA evaluation must be
+        # reproducible and comparable across methods/runs.
+        return self.call(prompt, max_tokens=512, temperature=0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -217,10 +232,6 @@ class MockLLMClient(LLMClient):
             response = "mock_response"
         tout = max(1, len(response) // 4)
         return response, Usage(prompt_tokens=tin, completion_tokens=tout)
-
-    def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        # Deterministic pseudo-embeddings for tests
-        return [[float(len(t) % 13), float(len(t) % 7), 0.1] for t in texts]
 
     def choose_action(self, state: dict) -> str:
         return "read_breadth"

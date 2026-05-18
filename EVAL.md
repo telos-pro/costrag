@@ -78,6 +78,10 @@ Four stages, run identically for every adapter:
 
 ## 4. Metrics — `eval/metrics.py`
 
+> For the authoritative definition of every metric reported in the result
+> tables (judge accuracy, token-F1, ROUGE, cost, `LLM Latency/Q`), see
+> **`METRICS.md`**. This section covers only the module layout.
+
 Consolidates A-MEM's `utils.py` (the reference implementation) into one module. Absorbs the
 existing `costrag/data/eval.py` (which already has token-F1 / EM / ROUGE-L).
 
@@ -114,8 +118,14 @@ def judge_correct(question, gold_answers, prediction, judge: LLMClient) -> Judge
   model. The runner asserts this and refuses to run otherwise.
 - **Determinism**: judge temperature 0; verdicts cached, keyed by `hash(question, gold, pred)`,
   so re-runs and re-analysis never re-call the judge.
-- **Category 5 (adversarial)**: the judge scores whether the system correctly *abstained* /
-  flagged the question unanswerable, not whether it produced a string match.
+- **Category 5 (adversarial)**: LoCoMo's adversarial questions are *answerable* — each
+  carries an `adversarial_answer` gold and `evidence` turns. The "adversarial" label denotes
+  misleading phrasing (false-premise wording designed to trip up careless reading), **not**
+  unanswerability. They are judged against the gold answer exactly like every other category.
+  LoCoMo contains no truly unanswerable questions, so **abstention is not evaluated on
+  LoCoMo**: the R3→`ABSTAIN` gate rule remains in the controller as a safety mechanism, but
+  this benchmark cannot measure its value. An abstention claim, if made, requires a dataset
+  with genuinely unanswerable questions (e.g. QASPER) and is out of scope here.
 - **Judge cost is an evaluation expense, not a system cost.** Judge calls are logged with
   `stage=judge` and **excluded** from every system's `$ / query`; judge $ is reported once,
   separately.

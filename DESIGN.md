@@ -2,11 +2,16 @@
 
 > **Paper title**: *Cost-Stratified RAG: Free-Signal Gating and Demand-Driven Materialization for Long-Form Question Answering*
 > **Submission target**: CIKM 2026 Long Research Paper
-> **Status**: Design v0.3 — see §0 Changelog. Two-channel `min(s_sem, s_kw)` system; SGT + ADM. Architecture in `skeleton.md`; evaluation in `EVAL.md`.
+> **Status**: Design v0.4 — see §0 Changelog. Two-channel `min(s_sem, s_kw)` system; SGT + ADM. Architecture in `skeleton.md`; evaluation in `EVAL.md`.
 
 ---
 
 ## 0. Changelog
+
+**v0.4** — Gate–ranker contract made explicit:
+
+- Retrieval *ranking* is **PR-RRF** (Peak-Ratio Reciprocal Rank Fusion of the semantic and keyword channels), not score-level min-fusion. Min-fusion is retained strictly as the SGT gate's per-candidate **magnitude** signal (§3.1, §3.5).
+- **Gate–ranker口径 fix.** The gate now consumes the frontier `C_t` *in the retriever's PR-RRF rank order* and never re-orders it: ordering is the retriever's job, magnitude-thresholding is the gate's. R2 evaluates the PR-RRF frontier top-k — the candidates the controller actually answers from — instead of a separate min-fusion re-sort, which previously made the gate's "top-k" diverge from the controller's frontier (§3.3, §3.5).
 
 **v0.3** — Comparison set and evaluation:
 
@@ -27,7 +32,7 @@
 - **A1**: A-MEM *memory evolution* is explicitly scoped out of both baseline and treatment (§4.4). The A-MEM baseline is defined as *links + metadata, no evolution*.
 - **A2**: Prediction F3 is split into **F3a** (ADM link deferral, ≥ 40% write-side reduction) and **F3b** (ADM + informativeness gating, ≥ 60%) (§4.7, §7.5).
 - **A3**: ADM's novelty is reframed as *access-frequency amortization*, not *laziness*; explicit positioning vs. LazyGraphRAG (§4.1).
-- **A4**: Gate–planner agreement is promoted from an edge case to a core measured quantity with its own prediction F6 (§3.5, §3.6, §7.5).
+- **A4**: Gate–planner agreement is promoted from an edge case to a core measured quantity with its own prediction F6 (§3.6, §3.7, §7.5).
 - **Review fix R-1**: SGT thresholds are calibrated from the size-N retrieval shortlist, not the size-K frontier C_0 — the former made rules R2/R3 structurally unreachable (§3.4).
 - **Review fix R-2**: Corrected the stated direction of ADM's cold-start effect on SGT (§5).
 
@@ -109,7 +114,7 @@ The signals are free — they are byproducts of computations the system performs
 
 ### 3.1 The free signal
 
-The **two-channel** min-fusion score `s(q, v) = min(s_sem, s_kw)` — semantic similarity and keyword overlap, both LLM-free at query time — is already computed for every candidate during retrieval ranking. SGT gives this score a **second job**: indicating whether the controller's next action is obvious without invoking the planner LLM.
+The **two-channel** scores `s_sem` (semantic similarity) and `s_kw` (keyword/BM25 overlap) — both LLM-free at query time — are computed for every candidate during retrieval. Retrieval *ranking* fuses them with **PR-RRF** (§3.5); the per-candidate min-fusion magnitude `s(q, v) = min(s_sem, s_kw)` is a free byproduct of those same two channels. SGT gives this magnitude a **second job**: indicating whether the controller's next action is obvious without invoking the planner LLM. The gate consumes magnitudes only — it never re-derives the candidate ordering, which is PR-RRF's (§3.5).
 
 > **Channel decision.** Earlier drafts used a third *answerability* channel (`s_ans`, from LLM-generated hypothetical questions). CostRAG drops it: the prior implementation was unreliable, and the literature (Weller et al. 2024) predicts expansion channels do not help strong retrievers. The retrieval index is two-channel throughout; E1 (§7.2) reports the keyword channel's contribution as a confirmatory ablation.
 
@@ -134,12 +139,14 @@ Evaluated in priority order. First match wins.
 | Rule | Condition | Action | Reason |
 |---|---|---|---|
 | **R1** | `X = ∅ ∧ t = 1` | `READ_BREADTH` | Cold start; cannot answer yet |
-| **R2** | `s*[k-th score] ≥ θ_high` AND ≥ 80% agreement, across the top-k, on which of the two channels is the binding (lower) one | `FINAL_ANSWER` (if `X ≠ ∅`) | Evidence saturation |
+| **R2** | every candidate in the **PR-RRF frontier top-k** has min-fusion `≥ θ_high`, AND ≥ 80% of that top-k agree on which of the two channels is the binding (lower) one | `FINAL_ANSWER` (if `X ≠ ∅`) | Evidence saturation |
 | **R3** | `s_max < θ_low` | First time: `READ_BREADTH`. Second consecutive time: `ABSTAIN` | Retrieval failure |
 | **R4** | Last action was `READ_BREADTH` AND new candidates exist with score `≥ θ_high` | `READ_DEPTH` | Forced depth on fresh high-quality candidates |
 | **R5** | None of above | `decisive=False` → fall through to planner | Ambiguous middle |
 
 R1, R3, R4 are deterministic safety rules (mostly already in the existing controller); R2 is the new saturation rule unique to CostRAG. R5 falls through, preserving the controller's full reactivity in genuinely ambiguous states.
+
+R2 evaluates the frontier **in PR-RRF rank order** — the exact top-k the controller carries and answers from — and takes its first `k` entries as-is. It does *not* re-sort candidates by min-fusion; doing so would let the gate's "top-k" diverge from the controller's frontier (see the gate–ranker contract, §3.5).
 
 ### 3.4 Threshold calibration
 
@@ -158,18 +165,31 @@ Both `θ_high` and `θ_low` are computed **per-query** from the distribution of 
 
 The per-query design avoids per-corpus tuning: thresholds adapt to the difficulty distribution of each query's shortlist.
 
-### 3.5 Properties
+### 3.5 Gate–ranker contract
+
+Retrieval ranking and gate decisions are **two different jobs over the same two channels**, and CostRAG keeps them strictly separated:
+
+| Concern | Owner | Signal |
+|---|---|---|
+| **Ordering** the candidate frontier | the retriever | **PR-RRF** — Peak-Ratio Reciprocal Rank Fusion of the per-channel ranked lists. Rank-based, so it is robust to the incommensurate score scales of cosine similarity and BM25; each channel's vote weight is set by the peakedness of its own score distribution. |
+| **Thresholding** a candidate's quality | the gate | **min-fusion magnitude** `min(s_sem, s_kw)` of the per-query min-max-normalized channel scores, against `θ_high` / `θ_low`. |
+
+The contract between them: **the gate receives the frontier `C_t` already in PR-RRF rank order and never re-orders it.** It reads each candidate's min-fusion magnitude for its threshold rules (R2/R3/R4), but the *identity and order* of the top-k are the retriever's. This matters because the controller answers from, and follows links from, the PR-RRF top-k; if the gate re-sorted `C_t` by min-fusion, R2's "saturated top-k" could be a different set of candidates than the ones the controller actually carries forward — a口径 (frame-of-reference) mismatch. R2 therefore evaluates `C_t[:k]` in the order received.
+
+Why min-fusion is *not* used for ordering: a rank-fusion (PR-RRF) is scale-free and handles the BM25-vs-cosine scale gap that score-level min-fusion cannot. Why PR-RRF scores are *not* used for the gate: an RRF score is `Σ w / (k0 + rank)` — determined by rank position, not by absolute quality, so it carries no magnitude signal for `θ` thresholding. Each mechanism uses the signal it needs; neither borrows the other's.
+
+### 3.6 Properties
 
 | Property | Justification |
 |---|---|
 | **Strictly cost-reducing** | SGT never *adds* an LLM call: a decisive gate replaces a planner call with score arithmetic, and `decisive=False` falls back to the original planner. Token/$ cost is monotonically non-increasing. |
-| **Quality is conditional, not guaranteed** | When `decisive=True`, SGT *overrides* the planner. This is **not** a strict quality improvement: a wrong decisive decision is worse than the original system. Quality preservation holds only insofar as decisive rules agree with the planner — which is why gate–planner agreement is a *core* measured quantity (§3.6, prediction F6), not an edge case. |
+| **Quality is conditional, not guaranteed** | When `decisive=True`, SGT *overrides* the planner. This is **not** a strict quality improvement: a wrong decisive decision is worse than the original system. Quality preservation holds only insofar as decisive rules agree with the planner — which is why gate–planner agreement is a *core* measured quantity (§3.7, prediction F6), not an edge case. |
 | **Free signal** | All inputs (min-scores, channel agreement) are already computed for ranking. |
 | **Backbone-independent** | Gate uses only score arithmetic. No LLM needed for gating itself. |
 | **Cost-saving asymmetric** | Each skipped planner call saves a balanced-tier LLM invocation (~$0.005–0.02 per call). |
 | **Audit trail** | Each gate decision logged with rule ID for trace analysis. |
 
-### 3.6 Gate–planner agreement (core validation, not an edge case)
+### 3.7 Gate–planner agreement (core validation, not an edge case)
 
 SGT's quality safety rests entirely on one empirical claim: **a decisive gate decision is, on average, at least as good as the planner's decision in the same state.** This is promoted to a first-class validation:
 
@@ -177,7 +197,7 @@ SGT's quality safety rests entirely on one empirical claim: **a decisive gate de
 - The headline diagnostic is **per-rule agreement rate**: for each of R2/R3/R4, the fraction of rounds where the planner, if consulted, would have chosen the same action.
 - Prediction **F6** (§7.5) commits a threshold: a rule whose agreement falls below 80% on ≥ 2/3 datasets is reported as a *failed* rule and excluded from the recommended configuration.
 
-This is the SGT counterpart to CRAG's *trained* retrieval evaluator: prior work trained a model precisely at this decision point because raw retrieval scores are not obviously calibrated as a confidence signal. SGT's bet is that per-query-calibrated min-fusion is calibrated *enough*; §3.6 is the experiment that adjudicates that bet.
+This is the SGT counterpart to CRAG's *trained* retrieval evaluator: prior work trained a model precisely at this decision point because raw retrieval scores are not obviously calibrated as a confidence signal. SGT's bet is that per-query-calibrated min-fusion is calibrated *enough*; §3.7 is the experiment that adjudicates that bet.
 
 **Other edge cases.**
 
@@ -433,10 +453,10 @@ generator: <row backbone>       # variable
 | C0 | Flat dense baseline | Floor |
 | C1 | RAPTOR (semantic only) | Tree baseline |
 | **C3** | **Hybrid RAPTOR 2-channel `min(sem, kw)`** | **CostRAG retrieval index** |
-| C4 | C3 + TAME-basic (controller, no SGT, no ADM) | Controller baseline |
-| C5 | C3 + TAME + SGT | Read-side mechanism only |
-| C6 | C3 + TAME + ADM | Write-side mechanism only (memory scenario) |
-| **C7** | **C3 + TAME + SGT + ADM** | **Full CostRAG** |
+| C4 | C3 + Controller-basic (no SGT, no ADM) | Controller baseline |
+| C5 | C3 + Controller + SGT | Read-side mechanism only |
+| C6 | C3 + Controller + ADM | Write-side mechanism only (memory scenario) |
+| **C7** | **C3 + Controller + SGT + ADM** | **Full CostRAG** |
 
 ADM (C6/C7) is active only on the long-conversation (memory) scenario; on long-document datasets C6 ≡ C4 and C7 ≡ C5 (§4.2).
 
@@ -471,7 +491,7 @@ MemoryBank (baseline)        ┘
 C0 flat dense
 C1 RAPTOR
 C3 Hybrid-2ch
-C4 +TAME
+C4 +Controller
 C5 +SGT
 C6 +ADM
 C7 +Both              ← bolded main result
@@ -534,7 +554,7 @@ The existing draft (`../latex/main.tex`) is preserved as the **starting point**.
 | §1 Intro | Re-written around cost-stratification thesis |
 | §2 Related Work | Add EACL 2024 expansion-fails, FrugalGPT, LazyGraphRAG; academic memory baselines (A-MEM, MemGPT, MemoryBank) |
 | §3 Hybrid RAPTOR | §3 becomes "2-channel weakest-link admission" (`min(sem, kw)`); the answerability channel is dropped |
-| §4 TAME | Add SGT as §4.2 sub-section; ADM as §4.3 sub-section |
+| §4 Controller | Add SGT as §4.2 sub-section; ADM as §4.3 sub-section |
 | §5 Experiments | Full re-execution under CostRAG protocol with $ accounting |
 | §6 Limitations | Promote token-accounting protocol from Limitations to a Methodology section |
 | §7 Conclusion | Lead with cost-stratification thesis + mechanism decomposition (free signals + lazy materialization) |

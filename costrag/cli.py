@@ -18,7 +18,10 @@ import sys
 from pathlib import Path
 
 from costrag.instrumentation.attributor import load, summary
-from costrag.instrumentation.reports import stage_breakdown_markdown
+from costrag.instrumentation.reports import (
+    mechanism_breakdown_markdown,
+    stage_breakdown_markdown,
+)
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -40,6 +43,15 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     s = summary(records, resolved=resolved)
     if args.by == "stage":
         print(stage_breakdown_markdown(s))
+    elif args.by == "mechanism":
+        print(mechanism_breakdown_markdown(s))
+    elif args.by == "all":
+        print("## Per-stage breakdown\n")
+        print(stage_breakdown_markdown(s))
+        print("\n## Per-mechanism breakdown\n")
+        print(mechanism_breakdown_markdown(s))
+        print("\n## Full summary\n")
+        print(json.dumps(s, indent=2, default=str))
     else:
         print(json.dumps(s, indent=2, default=str))
     return 0

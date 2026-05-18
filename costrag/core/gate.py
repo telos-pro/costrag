@@ -1,6 +1,6 @@
 """Score-Gated Termination (SGT).
 
-The ``ScoreGate`` examines the tri-channel (or 2-channel) min-fusion score
+The ``ScoreGate`` examines the two-channel min-fusion score
 distribution of the current candidate frontier and decides whether the
 controller's next action is **obvious without invoking the planner LLM**.
 
@@ -14,11 +14,51 @@ See DESIGN.md §3 for the full rationale and rule semantics.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Sequence
 
-from costrag.core.score import min_fusion, weakest_channel_agreement
+from costrag.core.score import min_fusion
 from costrag.core.types import Action, ChannelScore, GateDecision
+
+
+# ---------------------------------------------------------------------------
+# Weakest-channel agreement (tie-aware; used by R2)
+# ---------------------------------------------------------------------------
+
+
+def _weakest_channel_agreement(top_k: Sequence[ChannelScore]) -> float:
+    """Fraction of top-k whose binding (lower) channel is the modal one.
+
+    Tie-aware replacement for ``score.weakest_channel_agreement``, which
+    classified every ``s_sem == s_kw`` tie as "sem" — inflating apparent
+    agreement. Here exact ties are excluded from the modal count entirely
+    (neither channel is genuinely the bottleneck), and the modal channel
+    is chosen with a deterministic tie-break ("kw" before "sem") so the
+    result is reproducible.
+
+    Returns
+    -------
+    float in [0, 1]
+        Fraction of top-k (over the full top-k denominator) whose binding
+        channel coincides with the modal binding channel. ``0.0`` if
+        ``top_k`` is empty or every entry is an exact tie.
+    """
+    if not top_k:
+        return 0.0
+    binding: list[str] = []
+    for cs in top_k:
+        if cs.s_sem == cs.s_kw:
+            continue  # exact tie: no genuine bottleneck channel
+        binding.append("sem" if cs.s_sem < cs.s_kw else "kw")
+    if not binding:
+        return 0.0
+    counts = Counter(binding)
+    # Deterministic tie-break: highest count, then channel name order.
+    modal_count = max(
+        counts.items(), key=lambda kv: (kv[1], kv[0])
+    )[1]
+    return modal_count / len(top_k)
 
 
 # ---------------------------------------------------------------------------
@@ -80,15 +120,17 @@ class ScoreGate:
         self.weakest_agreement_threshold = weakest_agreement_threshold
 
     # ------------------------------------------------------------------
-    # Threshold calibration (per-query, from C_0)
+    # Threshold calibration (per-query, from the retrieval shortlist)
     # ------------------------------------------------------------------
 
     def calibrate(self, c0_scores: Sequence[ChannelScore]) -> tuple[float, float]:
-        """Compute (θ_high, θ_low) from the initial candidate pool.
+        """Compute (θ_high, θ_low) from the retrieval shortlist.
 
-        The thresholds are mean ± α·std of the min-fusion scores. This
-        is per-query, so the gate adapts to each query's difficulty
-        distribution without per-corpus tuning.
+        The thresholds are mean ± α·std of the min-fusion scores. The
+        controller passes the size-N shortlist (not the size-k frontier)
+        so the saturation/failure rules are reachable — review fix R-1,
+        DESIGN §3.4. Per-query, so the gate adapts to each query's
+        difficulty distribution without per-corpus tuning.
         """
         if not c0_scores:
             # Degenerate case: no candidates. Return permissive thresholds
@@ -97,6 +139,11 @@ class ScoreGate:
 
         fused = [min_fusion(s) for s in c0_scores]
         n = len(fused)
+        if n < 2:
+            # Population variance is undefined / zero for n<2; a single
+            # sample gives no spread to calibrate against. Return
+            # permissive thresholds so the gate falls through to planner.
+            return float("inf"), float("-inf")
         mean = sum(fused) / n
         var = sum((f - mean) ** 2 for f in fused) / n
         std = var**0.5
@@ -128,7 +175,14 @@ class ScoreGate:
             planner LLM.
         """
         theta_high, theta_low = thresholds
-        sorted_fused = sorted((min_fusion(cs) for cs in c_t), reverse=True)
+        # ``c_t`` arrives in the retriever's PR-RRF rank order — the exact
+        # frontier the controller carries and will answer from. The gate
+        # reads each candidate's *magnitude* via ``min_fusion`` but never
+        # re-orders the frontier: the ordering is the retriever's, the
+        # thresholding is the gate's. (Earlier the gate re-sorted by
+        # ``min_fusion``, so its "top-k" diverged from the RRF top-k the
+        # controller actually used — gate↔ranker口径错位.)
+        fused = [min_fusion(cs) for cs in c_t]
 
         # R1: cold start — round 1 with no accumulated evidence
         if history.round == 1 and not history.has_evidence:
@@ -138,12 +192,13 @@ class ScoreGate:
                 reason="R1_cold_start",
             )
 
-        # R2: saturation — top-k all above θ_high AND weakest channels agree
-        if len(sorted_fused) >= self.k_topk:
-            kth = sorted_fused[self.k_topk - 1]
-            if kth >= theta_high:
-                top_k = sorted(c_t, key=min_fusion, reverse=True)[: self.k_topk]
-                agreement = weakest_channel_agreement(top_k)
+        # R2: saturation — the PR-RRF frontier top-k (the candidates the
+        #     controller will actually answer from) are *all* above θ_high
+        #     AND their weakest channels agree.
+        if len(c_t) >= self.k_topk:
+            frontier_topk = list(c_t[: self.k_topk])  # RRF order — no re-sort
+            if min(min_fusion(cs) for cs in frontier_topk) >= theta_high:
+                agreement = _weakest_channel_agreement(frontier_topk)
                 if agreement >= self.weakest_agreement_threshold and history.has_evidence:
                     return GateDecision(
                         decisive=True,
@@ -151,8 +206,8 @@ class ScoreGate:
                         reason=f"R2_saturation_agree={agreement:.2f}",
                     )
 
-        # R3: failure — even the top candidate is below θ_low
-        if sorted_fused and sorted_fused[0] < theta_low:
+        # R3: failure — no candidate anywhere in the frontier clears θ_low
+        if fused and max(fused) < theta_low:
             if history.consecutive_failures >= 1:
                 # second consecutive failure ⇒ abstain
                 return GateDecision(
@@ -169,7 +224,7 @@ class ScoreGate:
         # R4: forced depth — previous round was breadth and produced new
         #     high-score candidates
         if history.last_action == Action.READ_BREADTH:
-            if any(min_fusion(cs) >= theta_high for cs in c_t):
+            if any(f >= theta_high for f in fused):
                 return GateDecision(
                     decisive=True,
                     action=Action.READ_DEPTH,

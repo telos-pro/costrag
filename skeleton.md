@@ -13,7 +13,7 @@
 ## 0. Build strategy: port, don't rewrite
 
 The prior CIKM codebase at `/Users/george/Code/A-mem-raptor` already implements — and has
-validated — A-MEM, the TAME controller, RAPTOR integration, dataset loaders, and evaluation.
+validated — A-MEM, the CostRAG controller, RAPTOR integration, dataset loaders, and evaluation.
 CostRAG **reuses these as the substrate** and adds only its genuine contributions
 (cost instrumentation, SGT, ADM, $-accounting), which are already built & tested under
 `costrag/core/` + `costrag/instrumentation/`.
@@ -58,7 +58,7 @@ costrag/
 │   ├── retriever.py         # Cascaded 2-channel scoring: cheap shortlist → min-fusion top-K
 │   └── materialize.py       # sync materialization (async reserved/future)
 │
-├── controller/              # TAME test-time controller (ported)
+├── controller/              # CostRAG controller (ported)
 │   ├── loop.py · actions.py · guards.py · planner.py
 │
 ├── backends/                # LLM / embedder adapters
@@ -119,7 +119,7 @@ costrag/
 | `index/tree.py` | ♻⛔ | port: wrap external RAPTOR, 2-channel retrieval |
 | `index/memory.py` | ♻⛔ | port `AgenticMemorySystem`; lazy links; no evolution |
 | `index/retriever.py` | ⛔ | re-implement 2-channel cascade (`cheap_shortlist` + `score_shortlist`) |
-| `controller/*` | ◐♻ | `loop.py` works under Mock (remove dead `if False else`); port TAME logic; insert SGT |
+| `controller/*` | ◐♻ | `loop.py` works under Mock (remove dead `if False else`); port controller logic; insert SGT |
 | `backends/base.py` · `tier.py` · `pricing.py` | ✅ | `LLMClient.call` + Mock + 2026 price table |
 | `backends/{deepseek,openai,anthropic,local}_client.py` · `embedder.py` | ♻❌ | port from `LLMController` |
 | `instrumentation/*` | ✅ | reports.py `pareto_figure` still ◐ |
@@ -143,7 +143,7 @@ present: `c1,c3,c7`. `c2` is **obsolete** (3-channel removed); `c0,c4,c5,c6` to 
 | **P1 — port substrate** | Port `memory_layer.py` / `tame/agent.py` / loaders / `utils.py` into `costrag/`; RAPTOR as external dep; split `LLMController` into instrumented `*_client.py`; minimal wiring to run | **Baselines reproduced**: LoCoMo F1 ≈ 22, NarrativeQA ROUGE-1 ≈ 18.3 |
 | **P2 — instrument** | Wrap every ported LLM call in instrumented `LLMClient` + `stage_tag`; run baselines | Per-stage absolute tokens / $ decomposition table for C0/C1/C3 |
 | **P3 — E1** | Re-implement 2-channel `min(s_sem,s_kw)`; run keyword-channel ablation `sem` vs `sem+kw` | E1 table (confirmatory; design committed to 2ch) |
-| **P4 — SGT** | Apply R-1 to `gate.calibrate`; insert gate into ported TAME loop; shadow-planner logging | E2; F2 / F6 evaluated |
+| **P4 — SGT** | Apply R-1 to `gate.calibrate`; insert gate into ported controller loop; shadow-planner logging | E2; F2 / F6 evaluated |
 | **P5 — ADM** | Lazy A-MEM link judge via `lifecycle.on_read_depth`; informativeness gating as separate sub-mechanism | E3; F3a (cost) / F3b evaluated; cumulative-cost curve |
 | **P6 — synthesis** | E4 cost decomposition; `reports.pareto_figure`; E6 Pareto; E7 cross-backbone; `prereg.verify` | Full E7 table from CLI; F1–F6 adjudicated |
 
