@@ -338,6 +338,7 @@ _SUMMARY_COLUMNS = [
     "Judge Acc 95%CI",
     *[f"{name} JAcc" for name in _CATEGORY_NAMES.values()],
     "Overall F1",
+    *[f"{name} F1" for name in _CATEGORY_NAMES.values()],
     "EM",
     "ROUGE-L",
     "ROUGE-2",
@@ -423,6 +424,15 @@ def write_summary_table(
         if isinstance(r.get("judge_correct"), bool):
             jby_cat[r["category"]].append(1.0 if r["judge_correct"] else 0.0)
 
+    # Per-category token-F1 over scored rows (errored rows excluded — the
+    # same split as Overall F1; see METRICS.md §2). These columns are the
+    # deterministic cross-check of the per-category judge-accuracy columns,
+    # and are the figures directly comparable to A-MEM's per-category F1
+    # table (A-MEM Table 6 reports per-category F1 / BLEU-1).
+    fby_cat: dict[int, list[float]] = defaultdict(list)
+    for r in scored:
+        fby_cat[r["category"]].append(r["token_f1"])
+
     total_cost, total_llm_s = run_cost(usage_path)
     n = len(results)
     cost_per_q = total_cost / n if n else 0.0
@@ -430,6 +440,10 @@ def write_summary_table(
 
     def jcat_cell(cat: int) -> str:
         vals = jby_cat.get(cat)
+        return f"{statistics.fmean(vals):.4f}" if vals else "-"
+
+    def fcat_cell(cat: int) -> str:
+        vals = fby_cat.get(cat)
         return f"{statistics.fmean(vals):.4f}" if vals else "-"
 
     row = [
@@ -446,6 +460,7 @@ def write_summary_table(
         fmt_ci(*judge_ci) if judge_ci is not None else "-",
         *[jcat_cell(c) for c in _CATEGORY_NAMES],
         f"{overall:.4f}",
+        *[fcat_cell(c) for c in _CATEGORY_NAMES],
         fmt(mean([r.get("exact_match") for r in scored])),
         fmt(mean([r.get("rouge_l") for r in scored])),
         fmt(mean([r.get("rouge_2") for r in scored])),

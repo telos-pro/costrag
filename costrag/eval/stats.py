@@ -93,3 +93,48 @@ def bootstrap_diff_ci(
 def fmt_ci(lo: float, hi: float) -> str:
     """Render a CI as a compact ``[lo, hi]`` cell."""
     return f"[{lo:.4f}, {hi:.4f}]"
+
+
+def cohens_kappa(labels_a: Sequence, labels_b: Sequence) -> float:
+    """Cohen's κ — chance-corrected agreement of two aligned label sequences.
+
+    ``κ = (po - pe) / (1 - pe)`` where ``po`` is the observed agreement rate
+    and ``pe`` is the agreement expected if the two raters labelled
+    independently at their observed marginal rates. Used for the judge
+    sensitivity analysis (agreement between the primary and a secondary LLM
+    judge). Labels may be any hashable value (bool / int / str).
+
+    Returns 1.0 when the two raters agree on every item with no label
+    variance (``pe == 1``), and 0.0 for an empty input.
+    """
+    a = list(labels_a)
+    b = list(labels_b)
+    if len(a) != len(b):
+        raise ValueError(f"unaligned inputs: {len(a)} vs {len(b)}")
+    n = len(a)
+    if n == 0:
+        return 0.0
+    po = sum(1 for x, y in zip(a, b) if x == y) / n
+    labels = set(a) | set(b)
+    pe = sum(
+        (sum(1 for x in a if x == lbl) / n) * (sum(1 for y in b if y == lbl) / n)
+        for lbl in labels
+    )
+    if pe >= 1.0:
+        return 1.0 if po >= 1.0 else 0.0
+    return (po - pe) / (1.0 - pe)
+
+
+def kappa_label(kappa: float) -> str:
+    """Landis & Koch (1977) verbal label for a Cohen's κ value."""
+    if kappa < 0.0:
+        return "poor"
+    if kappa <= 0.20:
+        return "slight"
+    if kappa <= 0.40:
+        return "fair"
+    if kappa <= 0.60:
+        return "moderate"
+    if kappa <= 0.80:
+        return "substantial"
+    return "almost perfect"

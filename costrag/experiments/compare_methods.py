@@ -174,10 +174,31 @@ def _qa_items(conv, args) -> list:
     return conv.qa[: args.qa_limit] if args.qa_limit is not None else conv.qa
 
 
+def _run_dir(out_dir: Path, stamp: str) -> Path:
+    """Directory holding one run's artefacts: ``<out>/<stamp>/``.
+
+    Every run is self-contained in its own folder so runs never mix; the
+    only shared file is ``<out>/judge_cache.jsonl`` (a cross-run cache).
+    """
+    return out_dir / stamp
+
+
+def _merged_paths(out_dir: Path, method: str, stamp: str) -> tuple[Path, Path]:
+    """Merged per-method ``(results, usage)`` paths for a run."""
+    d = _run_dir(out_dir, stamp)
+    return d / f"results-{method}.jsonl", d / f"usage-{method}.jsonl"
+
+
 def _unit_paths(out_dir: Path, method: str, conv_id: str, stamp: str):
+    """Per-(method, conversation) unit ``(results, usage)`` paths.
+
+    Unit files live in a ``units/`` subdir of the run directory, so the run
+    folder's top level holds only the merged artefacts.
+    """
+    d = _run_dir(out_dir, stamp) / "units"
     return (
-        out_dir / f"results-{method}-c{conv_id}-{stamp}.jsonl",
-        out_dir / f"usage-{method}-c{conv_id}-{stamp}.jsonl",
+        d / f"results-{method}-c{conv_id}.jsonl",
+        d / f"usage-{method}-c{conv_id}.jsonl",
     )
 
 
@@ -190,6 +211,7 @@ def _run_one_unit(method, conv, args, out_dir, stamp, backbone):
     """
     conv_id = str(conv.conv_id)
     results_path, usage_path = _unit_paths(out_dir, method, conv_id, stamp)
+    results_path.parent.mkdir(parents=True, exist_ok=True)
     qa_items = _qa_items(conv, args)
 
     # --resume: a unit whose result file is complete is skipped and reloaded.
@@ -266,8 +288,8 @@ def _merge_method(method, units, out_dir, stamp):
     merged_results: list[dict] = []
     for _cid, rows, _rp, _up in units:
         merged_results.extend(rows)
-    merged_rp = out_dir / f"results-{method}-{stamp}.jsonl"
-    merged_up = out_dir / f"usage-{method}-{stamp}.jsonl"
+    merged_rp, merged_up = _merged_paths(out_dir, method, stamp)
+    merged_rp.parent.mkdir(parents=True, exist_ok=True)
     with open(merged_up, "w", encoding="utf-8") as uf:
         for _cid, _rows, _rp, up in units:
             if up.exists():
@@ -305,37 +327,35 @@ def _load_units_from_disk(methods, conversations, out_dir, stamp):
 
 
 def _latest_stamp(out_dir: Path, backbone_model: str) -> str | None:
-    """Most recent run stamp in ``out_dir`` whose backbone matches.
+    """Most recent run stamp under ``out_dir`` whose backbone matches.
 
-    Lets ``--resume`` / ``--judge-only`` continue the previous run of the
-    same backbone without the caller having to copy a ``--stamp`` by hand.
-    The backbone is identified from the ``model`` field of a unit usage log
-    (out_dir mixes runs of several backbones).
+    Each run is a ``<out>/<stamp>/`` directory; the backbone is identified
+    from the ``model`` field of one merged method usage log inside it. Lets
+    ``--resume`` / ``--judge-only`` continue the previous run of the same
+    backbone without the caller copying a ``--stamp`` by hand.
     """
-    mtime_by_stamp: dict[str, float] = {}
-    for f in out_dir.glob("results-*-c*-*.jsonl"):
-        parts = f.stem.split("-")
-        if len(parts) < 4:
-            continue
-        stamp = "-".join(parts[-2:])
-        mtime_by_stamp[stamp] = max(
-            mtime_by_stamp.get(stamp, 0.0), f.stat().st_mtime
-        )
     candidates: list[tuple[float, str]] = []
-    for stamp, mtime in mtime_by_stamp.items():
-        for u in sorted(out_dir.glob(f"usage-*-c*-{stamp}.jsonl")):
-            try:
-                first = u.open(encoding="utf-8").readline().strip()
-            except OSError:
-                continue
-            if not first:
-                continue
-            try:
-                if json.loads(first).get("model") == backbone_model:
-                    candidates.append((mtime, stamp))
-            except json.JSONDecodeError:
-                pass
-            break
+    if not out_dir.is_dir():
+        return None
+    for d in out_dir.iterdir():
+        if not d.is_dir():
+            continue
+        usage = sorted(
+            u for u in d.glob("usage-*.jsonl") if not u.name.startswith("usage-judge")
+        )
+        if not usage:
+            continue
+        try:
+            first = usage[0].open(encoding="utf-8").readline().strip()
+        except OSError:
+            continue
+        if not first:
+            continue
+        try:
+            if json.loads(first).get("model") == backbone_model:
+                candidates.append((d.stat().st_mtime, d.name))
+        except json.JSONDecodeError:
+            pass
     return max(candidates)[1] if candidates else None
 
 
@@ -438,6 +458,10 @@ def main() -> None:
     else:
         stamp = time.strftime("%Y%m%d-%H%M%S")
 
+    # Each run is self-contained in <out>/<stamp>/ so runs never mix.
+    run_directory = _run_dir(out_dir, stamp)
+    run_directory.mkdir(parents=True, exist_ok=True)
+
     conversations = load_locomo(args.dataset)
     if args.conv_index is not None:
         picked = [int(i) for i in args.conv_index.split(",") if i.strip() != ""]
@@ -503,8 +527,9 @@ def main() -> None:
         return
 
     # Build the cached LLM judge (its own TokenLog so judge $ stays off every
-    # system's cost).
-    judge_log = TokenLog(out_dir / f"usage-judge-{stamp}.jsonl")
+    # system's cost). The judge cache is shared across runs, so it lives at
+    # the <out> top level, not inside the per-run folder.
+    judge_log = TokenLog(run_directory / "usage-judge.jsonl")
     judge_llm = OpenAIClient(
         model=JUDGE_MODEL,
         token_log=judge_log,
@@ -523,8 +548,8 @@ def main() -> None:
         or args.conv_index is not None
         or args.limit is not None
     )
-    summary_dest = (out_dir / "summary_table.md") if is_smoke else None
-    compact_dest = (out_dir / "summary_compact.md") if is_smoke else None
+    summary_dest = (run_directory / "summary_table.md") if is_smoke else None
+    compact_dest = (run_directory / "summary_compact.md") if is_smoke else None
     if is_smoke:
         print("(smoke run: summary kept local, not appended to runs/summary_table.md)")
     table_path: Path | None = None

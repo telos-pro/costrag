@@ -131,6 +131,13 @@ def judge_correct(question, gold_answers, prediction, judge: LLMClient) -> Judge
 - **Judge cost is an evaluation expense, not a system cost.** Judge calls are logged with
   `stage=judge` and **excluded** from every system's `$ / query`; judge $ is reported once,
   separately.
+- **Judge sensitivity (single-judge robustness check).** Because the headline metric rests on
+  one fixed judge, `costrag/experiments/judge_sensitivity.py` re-judges an answered run with a
+  **second** judge model and reports inter-judge agreement (raw + Cohen's κ, overall and
+  per-category), the method ranking under each judge, and the `ours − best baseline` gap under
+  each judge with a paired bootstrap CI. The headline claim is *judge-robust* iff the gap stays
+  significantly positive under both judges. Re-judges only — never re-runs the pipeline, never
+  mutates result files. See `METRICS.md §1a`.
 
 ---
 

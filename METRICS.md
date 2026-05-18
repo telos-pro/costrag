@@ -17,7 +17,7 @@ The pre-registered primary metric for LoCoMo (`EVAL.md` §5).
 
 | Property | Value |
 |---|---|
-| Judge model | `gpt-4o`, fixed (`costrag/eval/judge.py` `JUDGE_MODEL`) |
+| Judge model | `gpt-5`, fixed (`costrag/eval/judge.py` `JUDGE_MODEL`) |
 | Temperature | 0 — deterministic verdicts |
 | Output | binary `correct` / `incorrect` per question |
 | Caching | disk cache keyed by `hash(question, gold, prediction)`; re-runs / re-analysis never re-call the judge |
@@ -35,6 +35,25 @@ The pre-registered primary metric for LoCoMo (`EVAL.md` §5).
 
 **Judge cost is an evaluation expense, not a system cost** — judge LLM calls go
 to a separate token log and are excluded from every system's `$/query`.
+
+### 1a. Judge sensitivity analysis — `costrag/experiments/judge_sensitivity.py`
+
+A single-judge headline metric invites the reviewer question *"would a
+different judge rank the methods differently?"* `judge_sensitivity.py`
+re-judges an already-answered run with a **second** judge model and writes
+`runs/judge_sensitivity.md`:
+
+| Reported | Definition |
+|---|---|
+| Inter-judge agreement | raw agreement + **Cohen's κ** (`eval/stats.py` `cohens_kappa`) between the primary and secondary judge, overall and per category |
+| Per-method accuracy under each judge | the full method ranking recomputed with the secondary judge |
+| Headline robustness | `ours − best baseline` gap under *each* judge, with a paired bootstrap 95% CI — the claim is **judge-robust** iff the gap stays significantly positive under both |
+
+The analysis re-judges only (the answer pipeline is never re-run) and does
+**not** mutate the run's result files — secondary verdicts live only in the
+judge cache and in the report. Cohen's κ is labelled per Landis & Koch
+(1977): ≤0.20 slight · ≤0.40 fair · ≤0.60 moderate · ≤0.80 substantial ·
+>0.80 almost perfect.
 
 ---
 
@@ -64,6 +83,16 @@ not an answered-but-wrong answer; folding its F1=0 into the mean would understat
 real quality. Errored rows are excluded from §2 means but still count as
 incorrect for judge accuracy (§1). `summary_table.md` reports `Queries` /
 `Scored` / `Error` counts so the denominators are explicit.
+
+**Per-category token-F1 columns** (`Multi-Hop F1`, `Temporal F1`, …) — `Overall
+F1` restricted to each LoCoMo QA category, over scored rows (full table only).
+They serve two purposes: (1) a **deterministic cross-check** of the per-category
+judge-accuracy (`… JAcc`) columns — if a judge column and its F1 column move
+together, the judge is not behaving idiosyncratically on that category; (2) the
+figures **directly comparable to A-MEM** (A-MEM's Table 6 reports per-category
+F1 / BLEU-1). Note the denominators differ from the `JAcc` columns: per-category
+F1 is over **scored** rows (errored excluded, per the rule above), while
+per-category `JAcc` is over **all** rows (errored = incorrect).
 
 ---
 
@@ -132,7 +161,7 @@ Only the per-query figure, renamed `LLM Latency/Q (s)`, is kept.
 
 ## 6. Full table vs. compact table
 
-`summary_table.md` keeps **every** metric (23 columns) for the full audit trail.
+`summary_table.md` keeps **every** metric (31 columns) for the full audit trail.
 `summary_compact.md` is the narrow companion for quick reading and paper drafts,
 keeping only the core columns:
 
