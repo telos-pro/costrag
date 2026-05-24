@@ -111,7 +111,7 @@ class CostRAGController:
             )
 
         # 2. Threshold calibration — from the size-N shortlist, not the
-        #    size-k frontier (review fix R-1; see DESIGN §3.4).
+        #    size-k frontier.
         thresholds = self.gate.calibrate([s for _, s in c_full])
         c_t = c_full[: self.k]
 

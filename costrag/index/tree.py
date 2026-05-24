@@ -1,10 +1,10 @@
 """Hybrid RAPTOR tree index — wraps the external RAPTOR package.
 
-The RAPTOR repository (default ``/Users/george/Code/raptor/raptor``,
-overridable via ``$COSTRAG_RAPTOR_ROOT``) builds the cluster-summary
-tree. CostRAG does **not** use RAPTOR's own retriever: it flattens the
-tree into ``TreeNode`` objects and runs its own two-channel
-``min(s_sem, s_kw)`` collapsed-tree retrieval (DESIGN §3, ``retriever.py``).
+The RAPTOR repository (default ``references/raptor``, overridable via
+``$COSTRAG_RAPTOR_ROOT``) builds the cluster-summary tree. CostRAG does
+**not** use RAPTOR's own retriever: it flattens the tree into
+``TreeNode`` objects and runs its own two-channel ``min(s_sem, s_kw)``
+collapsed-tree retrieval (see ``retriever.py``).
 
 * RAPTOR's per-cluster summarization is routed through CostRAG's
   instrumented ``LLMClient`` (stage ``summary``), so build-time tokens/$
@@ -160,8 +160,8 @@ class TreeIndex(Index):
         """Two-channel ``min(s_sem, s_kw)`` retrieval over all tree nodes.
 
         ``shortlist_n`` / ``scheduler`` are accepted for interface
-        stability but unused — see ``index/retriever.py`` and DESIGN §4.2
-        (ADM does not act on the tree scenario).
+        stability but unused — see ``index/retriever.py`` (ADM does not
+        act on the tree scenario).
         """
         exclude = exclude or set()
         ids = [nid for nid in self._order if nid not in exclude]
@@ -193,7 +193,7 @@ class TreeIndex(Index):
         """``READ_DEPTH`` on the tree = descend to children.
 
         No ADM here: with the answerability channel dropped, tree nodes
-        carry no lazy field (DESIGN §4.2). ``scheduler`` is ignored.
+        carry no lazy field. ``scheduler`` is ignored.
         """
         return {nid: list(self.nodes[nid].children) for nid in node_ids}
 

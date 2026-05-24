@@ -1,0 +1,6 @@
+{"timestamp": 1779336051.249438, "query_id": "__ingest__", "stage": "metadata", "model": "gpt-4o-mini", "tier": "budget", "tokens_in": 685, "tokens_out": 183, "latency_ms": 76499.91083145142, "mechanism_tags": []}
+{"timestamp": 1779336234.801847, "query_id": "__ingest__", "stage": "metadata", "model": "gpt-4o-mini", "tier": "budget", "tokens_in": 1360, "tokens_out": 210, "latency_ms": 183230.82304000854, "mechanism_tags": []}
+{"timestamp": 1779336408.527392, "query_id": "__ingest__", "stage": "metadata", "model": "gpt-4o-mini", "tier": "budget", "tokens_in": 908, "tokens_out": 188, "latency_ms": 173502.11691856384, "mechanism_tags": []}
+{"timestamp": 1779336459.190052, "query_id": "__ingest__", "stage": "metadata", "model": "gpt-4o-mini", "tier": "budget", "tokens_in": 1158, "tokens_out": 247, "latency_ms": 50356.48822784424, "mechanism_tags": []}
+{"timestamp": 1779336537.120456, "query_id": "__ingest__", "stage": "metadata", "model": "gpt-4o-mini", "tier": "budget", "tokens_in": 950, "tokens_out": 166, "latency_ms": 77636.29269599915, "mechanism_tags": []}
+{"timestamp": 1779336635.029669, "query_id": "__ingest__", "stage": "metadata", "model": "gpt-4o-mini", "tier": "budget", "tokens_in": 1236, "tokens_out": 175, "latency_ms": 97695.34683227539, "mechanism_tags": []}

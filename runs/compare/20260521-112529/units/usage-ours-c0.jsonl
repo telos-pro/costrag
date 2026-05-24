@@ -1,0 +1,1 @@
+{"timestamp": 1779336863.419135, "query_id": "__ingest__", "stage": "metadata", "model": "gpt-4o-mini", "tier": "budget", "tokens_in": 127, "tokens_out": 49, "latency_ms": 86280.62176704407, "mechanism_tags": []}

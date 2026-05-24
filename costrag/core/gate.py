@@ -8,8 +8,6 @@ The gate is a pure function over scores. It has no LLM dependency, no
 side effects, and is deterministic given its inputs. Calling the gate is
 free (microseconds); skipping a planner LLM call saves $0.005–0.02 in
 typical balanced-tier configurations.
-
-See DESIGN.md §3 for the full rationale and rule semantics.
 """
 
 from __future__ import annotations
@@ -92,7 +90,7 @@ class GateHistory:
 
 
 class ScoreGate:
-    """The SGT gate. See DESIGN.md §3.3 for rule definitions.
+    """The SGT gate.
 
     Parameters
     ----------
@@ -128,9 +126,9 @@ class ScoreGate:
 
         The thresholds are mean ± α·std of the min-fusion scores. The
         controller passes the size-N shortlist (not the size-k frontier)
-        so the saturation/failure rules are reachable — review fix R-1,
-        DESIGN §3.4. Per-query, so the gate adapts to each query's
-        difficulty distribution without per-corpus tuning.
+        so the saturation/failure rules are reachable. Per-query, so the
+        gate adapts to each query's difficulty distribution without
+        per-corpus tuning.
         """
         if not c0_scores:
             # Degenerate case: no candidates. Return permissive thresholds

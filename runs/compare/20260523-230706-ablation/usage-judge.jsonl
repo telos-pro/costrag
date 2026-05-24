@@ -1,0 +1,1 @@
+{"timestamp": 1779548924.14378, "query_id": "__judge__", "stage": "judge", "model": "gpt-5", "tier": "frontier_balanced", "tokens_in": 158, "tokens_out": 96, "latency_ms": 3636.476993560791, "mechanism_tags": []}

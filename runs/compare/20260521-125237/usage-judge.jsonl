@@ -1,0 +1,4 @@
+{"timestamp": 1779341114.710458, "query_id": "__judge__", "stage": "judge", "model": "gpt-5", "tier": "frontier_balanced", "tokens_in": 146, "tokens_out": 25, "latency_ms": 4626.157760620117, "mechanism_tags": []}
+{"timestamp": 1779341117.9848828, "query_id": "__judge__", "stage": "judge", "model": "gpt-5", "tier": "frontier_balanced", "tokens_in": 151, "tokens_out": 93, "latency_ms": 3260.643720626831, "mechanism_tags": []}
+{"timestamp": 1779341128.468069, "query_id": "__judge__", "stage": "judge", "model": "gpt-5", "tier": "frontier_balanced", "tokens_in": 155, "tokens_out": 289, "latency_ms": 10476.153135299683, "mechanism_tags": []}
+{"timestamp": 1779341131.57355, "query_id": "__judge__", "stage": "judge", "model": "gpt-5", "tier": "frontier_balanced", "tokens_in": 153, "tokens_out": 29, "latency_ms": 3089.1051292419434, "mechanism_tags": []}

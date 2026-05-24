@@ -5,12 +5,12 @@ the canonical place to look at the data model.
 
 Design notes
 ------------
-* CostRAG is a **two-channel** system (DESIGN v0.2): retrieval fuses a
-  semantic and a keyword channel. There is no answerability channel.
+* CostRAG is a **two-channel** system: retrieval fuses a semantic and a
+  keyword channel. There is no answerability channel.
 * ``MemoryNote.links`` is the single lazy field driving ADM: ``None``
   while ``LIGHTWEIGHT``, a ``{candidate_id: relation}`` dict once the
   link judge runs on the first ``READ_DEPTH`` access. Tree nodes have no
-  lazy field — ADM acts only on the memory scenario (DESIGN §4.2).
+  lazy field — ADM acts only on the memory scenario.
 * ``ChannelScore`` carries the two per-candidate channel scores; fusion
   is implemented in ``costrag.core.score``.
 * ``GateDecision`` records the output of ``ScoreGate.decide()``; ``reason``
@@ -49,7 +49,7 @@ class TreeNode:
     """A node in the Hybrid RAPTOR tree.
 
     All fields are populated at build time. With the answerability channel
-    dropped, tree nodes carry no lazy field (DESIGN §4.2).
+    dropped, tree nodes carry no lazy field.
 
     Attributes
     ----------

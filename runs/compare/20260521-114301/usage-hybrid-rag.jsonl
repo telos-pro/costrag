@@ -1,0 +1,5 @@
+{"timestamp": 1779335007.67112, "query_id": "8_q0", "stage": "generator", "model": "tencent-hy3-preview", "tier": "budget", "tokens_in": 604, "tokens_out": 512, "latency_ms": 11928.710222244263, "mechanism_tags": []}
+{"timestamp": 1779335015.84426, "query_id": "8_q1", "stage": "generator", "model": "tencent-hy3-preview", "tier": "budget", "tokens_in": 512, "tokens_out": 512, "latency_ms": 8122.834205627441, "mechanism_tags": []}
+{"timestamp": 1779335023.3994591, "query_id": "8_q2", "stage": "generator", "model": "tencent-hy3-preview", "tier": "budget", "tokens_in": 657, "tokens_out": 512, "latency_ms": 7541.119813919067, "mechanism_tags": []}
+{"timestamp": 1779335033.880234, "query_id": "8_q3", "stage": "generator", "model": "tencent-hy3-preview", "tier": "budget", "tokens_in": 556, "tokens_out": 512, "latency_ms": 10442.37995147705, "mechanism_tags": []}
+{"timestamp": 1779335050.972422, "query_id": "8_q4", "stage": "generator", "model": "tencent-hy3-preview", "tier": "budget", "tokens_in": 616, "tokens_out": 512, "latency_ms": 17073.43816757202, "mechanism_tags": []}

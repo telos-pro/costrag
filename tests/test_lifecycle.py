@@ -1,7 +1,7 @@
 """Unit tests for Access-Driven Materialization (ADM).
 
-ADM is memory-side only (DESIGN v0.2): the scheduler defers the A-MEM
-link-relation judge to the first ``READ_DEPTH`` access.
+ADM is memory-side only: the scheduler defers the A-MEM link-relation
+judge to the first ``READ_DEPTH`` access.
 """
 
 from __future__ import annotations

@@ -40,8 +40,8 @@ class Index(abc.ABC):
         query        : Query text.
         k            : Final top-k size.
         shortlist_n  : Retained for backward compatibility — a **no-op**.
-                       It gated the now-removed answerability channel
-                       (DESIGN v0.2); both surviving channels are cheap.
+                       It gated the now-removed answerability channel;
+                       both surviving channels are cheap.
         exclude      : Optional set of node IDs to exclude (e.g. already-read).
         scheduler    : Accepted for interface uniformity but unused at
                        query time — with the answerability channel

@@ -1,15 +1,15 @@
 """A-MEM-style memory store — ported from ``references/A-mem``.
 
 This is CostRAG's long-conversation index. It keeps A-MEM's note model
-and LLM metadata extraction, but differs deliberately (see DESIGN.md):
+and LLM metadata extraction, but differs deliberately:
 
-* **No memory evolution** (design fix A1). The write path is metadata
-  extraction + embedding only; neighbouring notes are never mutated.
+* **No memory evolution**. The write path is metadata extraction +
+  embedding only; neighbouring notes are never mutated.
 * **Lazy link judgment** (ADM). The link-relation judge is never run at
   write time — only the cheap cosine link-*candidates* are stored. The
   judge runs on first ``READ_DEPTH`` access, via the scheduler.
 * **Two-channel retrieval** — ``min(s_sem, s_kw)``; no answerability
-  channel (DESIGN v0.2).
+  channel.
 * Every LLM call goes through the instrumented ``LLMClient``.
 """
 

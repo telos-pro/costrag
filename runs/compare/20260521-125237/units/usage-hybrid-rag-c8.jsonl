@@ -1,0 +1,5 @@
+{"timestamp": 1779339171.806974, "query_id": "8_q0", "stage": "generator", "model": "moonshot-kimi-k2-6", "tier": "open_hosted", "tokens_in": 597, "tokens_out": 512, "latency_ms": 11845.577955245972, "mechanism_tags": []}
+{"timestamp": 1779339176.0112698, "query_id": "8_q1", "stage": "generator", "model": "moonshot-kimi-k2-6", "tier": "open_hosted", "tokens_in": 504, "tokens_out": 512, "latency_ms": 4166.31817817688, "mechanism_tags": []}
+{"timestamp": 1779339181.409364, "query_id": "8_q2", "stage": "generator", "model": "moonshot-kimi-k2-6", "tier": "open_hosted", "tokens_in": 645, "tokens_out": 398, "latency_ms": 5360.24284362793, "mechanism_tags": []}
+{"timestamp": 1779339184.529793, "query_id": "8_q3", "stage": "generator", "model": "moonshot-kimi-k2-6", "tier": "open_hosted", "tokens_in": 549, "tokens_out": 294, "latency_ms": 3041.3239002227783, "mechanism_tags": []}
+{"timestamp": 1779339188.8818681, "query_id": "8_q4", "stage": "generator", "model": "moonshot-kimi-k2-6", "tier": "open_hosted", "tokens_in": 604, "tokens_out": 512, "latency_ms": 4218.206882476807, "mechanism_tags": []}

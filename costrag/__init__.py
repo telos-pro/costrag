@@ -10,8 +10,6 @@ Two core mechanisms:
 * **ADM** (Access-Driven Materialization): the expensive write-side LLM call
   (A-MEM link-relation judgment) is deferred until the corresponding note is
   selected for depth-following (`READ_DEPTH`).
-
-See ``DESIGN.md`` at the project root for the full design rationale.
 """
 
 __version__ = "0.1.0"

@@ -11,14 +11,14 @@ strong semantic similarity but no terminological overlap). In long-form
 QA, where evidence must satisfy multiple properties at once, conjunctive
 admission empirically outperforms additive fusion. (It is also why
 QuALITY-style single-decisive-span multiple-choice can regress under
-min-fusion — see DESIGN §7.3.)
+min-fusion.)
 
 Public functions
 ----------------
 * ``min_fusion(score)`` — score-level fusion rule (used by the SGT gate).
 * ``softmin_fusion(score, tau)`` — temperature-parameterized variant
   between min (tau=0) and mean (tau→∞); reserved for the budget-aware
-  knob (DESIGN Future Work).
+  knob (future work).
 * ``pr_rrf(rankings)`` — Peak-Ratio Reciprocal Rank Fusion: the
   rank-based fusion used by ``two_channel_retrieve`` to merge the
   semantic and keyword channels.
@@ -64,8 +64,8 @@ def softmin_fusion(score: ChannelScore, tau: float = 0.0) -> float:
     uniform, recovering the arithmetic mean (disjunction). The result is
     therefore always within ``[min(chans), mean(chans)]``.
 
-    Reserved for the budget-aware fusion knob (DESIGN Future Work); the
-    paper's main experiments use ``min_fusion`` (equivalent to tau=0).
+    Reserved for the budget-aware fusion knob (future work); the paper's
+    main experiments use ``min_fusion`` (equivalent to tau=0).
     """
     chans = [score.s_sem, score.s_kw]
     if tau <= 0.0:

@@ -43,9 +43,6 @@ metrics = [
     "bert-score>=0.3.13",
 ]
 
-[project.scripts]
-costrag = "costrag.cli:main"
-
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["costrag*"]

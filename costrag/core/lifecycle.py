@@ -5,9 +5,9 @@ judgment** until the controller selects the note as a ``READ_DEPTH``
 source — a single-hit trigger: depth selection is a strong signal that
 the controller has already judged the note worth following.
 
-With the answerability channel dropped (DESIGN v0.2), ADM acts **only on
-memory-note links**; there is no tree-node materialization. ADM is a
-memory-scenario mechanism (DESIGN §4.2).
+With the answerability channel dropped, ADM acts **only on memory-note
+links**; there is no tree-node materialization. ADM is a memory-scenario
+mechanism.
 
 This module is intentionally LLM-agnostic: the scheduler accepts any
 object implementing ``_MaterializerLLM`` and emits stage-tagged calls via

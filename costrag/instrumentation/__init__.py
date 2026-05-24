@@ -2,8 +2,8 @@
 
 CostRAG's cost reporting is **decoupled** from execution. Every LLM call
 writes a structured ``CallRecord`` to an append-only JSONL log; post-hoc
-analysis tools (``costrag analyze``, ``costrag report``) operate purely
-on these logs.
+analysis tools (``attributor``, ``reports``) operate purely on these
+logs.
 
 This design gives us three properties:
 
@@ -13,8 +13,6 @@ This design gives us three properties:
    by reading their logs side-by-side.
 3. **Audit trail**: a single ``usage.jsonl`` is enough to reconstruct
    the full cost decomposition of a paper table.
-
-Inspired by STELA's ``usage_log`` and RTK's ``rtk gain``.
 """
 
 from costrag.instrumentation.stage_tag import (

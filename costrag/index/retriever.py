@@ -1,10 +1,10 @@
 """Shared two-channel retrieval scoring.
 
-With the answerability channel dropped (DESIGN v0.2), both retrieval
-channels — semantic (dense cosine) and keyword (BM25) — are LLM-free.
-There is therefore *no expensive stage to gate*: both channels are
-computed directly over the full candidate set, then merged by
-Peak-Ratio Reciprocal Rank Fusion (``core.score.pr_rrf``). The cascade /
+With the answerability channel dropped, both retrieval channels —
+semantic (dense cosine) and keyword (BM25) — are LLM-free. There is
+therefore *no expensive stage to gate*: both channels are computed
+directly over the full candidate set, then merged by Peak-Ratio
+Reciprocal Rank Fusion (``core.score.pr_rrf``). The cascade /
 ``shortlist_n`` of earlier drafts was motivated only by the (now
 removed) expensive answerability channel; ``Index.retrieve`` keeps the
 ``shortlist_n`` parameter for interface stability, but it is a no-op at
