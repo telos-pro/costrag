@@ -41,9 +41,15 @@ def load_quality(
         if doc_id not in by_doc:
             by_doc[doc_id] = Document(doc_id=doc_id, text=article, qa=[])
         options = list(row["options"])
-        # QuALITY gold answers are 1-indexed.
-        gold_idx = int(row["answer"]) - 1
-        gold = options[gold_idx] if 0 <= gold_idx < len(options) else ""
+        # The ``emozilla/quality`` mirror stores ``answer`` 0-indexed: the
+        # field takes values {0,1,2,3} across the four options, all roughly
+        # equally frequent (verified on the live validation split). A
+        # question whose gold index is out of range is dropped — it cannot
+        # be scored.
+        gold_idx = int(row["answer"])
+        if not 0 <= gold_idx < len(options):
+            continue
+        gold = options[gold_idx]
         by_doc[doc_id].qa.append(
             QAItem(
                 qa_id=f"{doc_id}_q{len(by_doc[doc_id].qa)}",
@@ -52,7 +58,8 @@ def load_quality(
                 choices=options,
             )
         )
-    docs = list(by_doc.values())
+    # Drop articles left with no scorable QA (every gold index was bad).
+    docs = [d for d in by_doc.values() if d.qa]
     if limit is not None:
         docs = docs[:limit]
     return docs

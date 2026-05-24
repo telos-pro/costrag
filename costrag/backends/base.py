@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import abc
 import json
+import re
 import time
 import warnings
 from dataclasses import dataclass
@@ -151,8 +152,20 @@ class LLMClient(abc.ABC):
             f"SOURCE:\n{text}\n\nCANDIDATES:\n{cands}\n\nJSON:"
         )
         completion = self.call(prompt, max_tokens=256, json_mode=True)
+        # Strip markdown fences and extract the first {...} block — some
+        # models (e.g. kimi-k2-6) wrap the JSON in ```json ... ``` even
+        # when json_mode is active.
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", completion.strip(), flags=re.MULTILINE).strip()
+        if not raw.startswith("{"):
+            i = raw.find("{")
+            if i != -1:
+                raw = raw[i:]
+        if not raw.endswith("}"):
+            j = raw.rfind("}")
+            if j != -1:
+                raw = raw[: j + 1]
         try:
-            return json.loads(completion)
+            return json.loads(raw)
         except json.JSONDecodeError:
             # Defensive fallback: mark all unrelated. This is
             # indistinguishable from a genuine all-"unrelated" result, so
@@ -184,14 +197,21 @@ class LLMClient(abc.ABC):
         and every baseline answer under the same instruction — a fair
         comparison.
 
-        ``choices`` (LoCoMo category-5): when given, the answer is a forced
-        2-choice selection rather than open-ended generation — see
-        ``costrag.eval.cat5``.
+        ``choices``: when given, the answer is a forced selection rather than
+        open-ended generation. A 2-option list uses the LoCoMo category-5
+        protocol (``costrag.eval.cat5``, kept byte-identical); an N-option list
+        uses the generic multiple-choice prompt (``costrag.eval.mcq``) — this
+        is the QuALITY (4-choice) path.
         """
         if choices:
-            from costrag.eval.cat5 import format_choice_prompt
+            if len(choices) == 2:
+                from costrag.eval.cat5 import format_choice_prompt
 
-            prompt = format_choice_prompt(query, context, choices)
+                prompt = format_choice_prompt(query, context, choices)
+            else:
+                from costrag.eval.mcq import format_mcq_prompt
+
+                prompt = format_mcq_prompt(query, context, choices)
         else:
             prompt = (
                 f"Answer the question using only the context below.\n"

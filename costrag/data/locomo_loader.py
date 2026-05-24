@@ -4,11 +4,12 @@ LoCoMo (``locomo10``) is a set of long, multi-session dialogues, each
 with a QA bank of five categories: 1 multi-hop, 2 temporal, 3 open-domain,
 4 single-hop, 5 adversarial.
 
-Category-5 (adversarial) questions carry a **false premise** (they attribute
-one speaker's experience to another). The correct answer is to recognise the
-premise as unsupported — so the gold is "Not mentioned in the conversation";
-the dataset's ``adversarial_answer`` is the *distractor*, kept as the second
-option of the 2-choice protocol (see ``costrag.eval.cat5``).
+Category-5 (adversarial) questions are evaluated as a forced **2-choice**
+selection between the dataset's ``adversarial_answer`` and the tempting
+distractor ``"Not mentioned in the conversation"`` — following the LoCoMo
+paper and the A-MEM reference (``load_dataset.py``: ``final_answer`` returns
+``adversarial_answer`` for category 5). The **gold is ``adversarial_answer``**;
+"Not mentioned" is the wrong option (see ``costrag.eval.cat5``).
 
 ``load_locomo`` returns one :class:`Conversation` per dialogue, with
 turns flattened in session order; ``ConvTurn.memory_text()`` is the
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from costrag.data.types import Conversation, ConvTurn, QAItem
-from costrag.eval.cat5 import NOT_MENTIONED, cat5_choices
+from costrag.eval.cat5 import cat5_choices
 
 # The locomo10 dataset shipped with the A-MEM reference repo.
 _DEFAULT_PATH = (
@@ -89,11 +90,11 @@ def load_locomo(path: Optional[Union[str, Path]] = None) -> list[Conversation]:
             qa_id = f"{conv_id}_q{qi}"
             choices: Optional[list[str]] = None
             if category == 5:
-                # Adversarial: false-premise question. Correct answer is to
-                # recognise it as unsupported; adversarial_answer is the
-                # distractor in the 2-choice protocol (costrag.eval.cat5).
-                gold: Optional[str] = NOT_MENTIONED
+                # Adversarial: forced 2-choice. Gold is ``adversarial_answer``
+                # (A-MEM reference: ``QA.final_answer``); "Not mentioned" is the
+                # distractor option, not the answer (see costrag.eval.cat5).
                 adv = q.get("adversarial_answer")
+                gold: Optional[str] = str(adv) if adv else q.get("answer")
                 if adv:
                     choices = cat5_choices(str(adv), qa_id)
             else:

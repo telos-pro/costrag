@@ -25,10 +25,14 @@ PRICING: dict[str, dict] = {
     "gpt-4o":              {"in": 2.50,  "out": 10.00, "tier": ModelTier.FRONTIER_BALANCED},
     "gemini-3-1-pro":      {"in": 2.00,  "out": 12.00, "tier": ModelTier.FRONTIER_BALANCED},
     "mimo-v2-pro":         {"in": 0.50,  "out": 1.50,  "tier": ModelTier.FRONTIER_BALANCED},
-    # DeepSeek V4 Pro: regular (post-promo) list price. A 75%-off promo runs
-    # through 2026-05-31; the paper uses the stable regular rate so the
-    # cost table stays reproducible after the promo expires. For promo
-    # re-pricing use in=0.435, out=0.87.
+    # DeepSeek V4 Pro: list price at the time of experiments (May 2026,
+    # pre-2026-05-22). Originally framed as a 75%-off promo through
+    # 2026-05-31; on 2026-05-22 DeepSeek announced the discount is
+    # permanent, so the post-2026-05-22 list rate is in=$0.435,
+    # out=$0.87. We retain the pre-cut rate here so all $ figures in
+    # the submitted paper are reproducible; re-pricing under the new
+    # permanent rate is a uniform x0.25 rescale (within-LLM rankings
+    # invariant). For post-cut re-pricing use in=0.435, out=0.87.
     "deepseek-v4-pro":     {"in": 1.74,  "out": 3.48,  "tier": ModelTier.FRONTIER_BALANCED},
 
     # ── Budget tier ─────────────────────────────────────────────────
@@ -36,11 +40,13 @@ PRICING: dict[str, dict] = {
     "deepseek-v3-2":       {"in": 0.14,  "out": 0.28,  "tier": ModelTier.BUDGET},
     "deepseek-v4-flash":   {"in": 0.14,  "out": 0.28,  "tier": ModelTier.BUDGET},
     "claude-haiku-4-5":    {"in": 0.25,  "out": 1.25,  "tier": ModelTier.BUDGET},
+    "tencent-hy3-preview": {"in": 0.066, "out": 0.26,  "tier": ModelTier.BUDGET},
 
     # ── Open-source hosted tier ─────────────────────────────────────
     "llama-4-70b-together":{"in": 0.20,  "out": 0.40,  "tier": ModelTier.OPEN_HOSTED},
     "mistral-large-groq":  {"in": 0.30,  "out": 0.60,  "tier": ModelTier.OPEN_HOSTED},
     "llama-4-70b-fireworks":{"in": 0.25, "out": 0.50,  "tier": ModelTier.OPEN_HOSTED},
+    "moonshot-kimi-k2-6":  {"in": 0.73,  "out": 3.49,  "tier": ModelTier.OPEN_HOSTED},
 
     # ── Free tier ───────────────────────────────────────────────────
     "deepseek-r1-free":    {"in": 0.00,  "out": 0.00,  "tier": ModelTier.FREE},

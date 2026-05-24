@@ -15,13 +15,25 @@ from __future__ import annotations
 
 import os
 import random
+import threading
 import time
+from collections import deque
 from typing import Optional
 
 from costrag.backends.base import LLMClient, Usage
 from costrag.backends.pricing import PRICING
 from costrag.backends.tier import ModelTier
 from costrag.instrumentation.token_log import TokenLog
+
+
+# Client-side RPM caps, keyed by the provider's api_model id. OpenAI's
+# default tier-1 RPM for gpt-4o-mini is 500 — we sit a touch below so that
+# bursts from N parallel workers can't saturate the bucket faster than
+# server-side accounting refreshes. Override per-process via env vars
+# (see ``_resolve_rpm``) or per-instance via the ``rpm`` kwarg.
+_DEFAULT_RPM: dict[str, int] = {
+    "gpt-4o-mini": 450,
+}
 
 
 # Reasoning models reject ``max_tokens`` on Chat Completions and require
@@ -83,6 +95,71 @@ def _retry_delay(exc: Exception, attempt: int) -> float:
     return random.uniform(1.0, ceiling)
 
 
+class _SlidingWindowRPM:
+    """Process-wide sliding-window rate limiter (requests per 60s).
+
+    Threads call ``acquire()`` before issuing a request. If the last 60s
+    already hold ``rpm`` calls, the caller blocks until the oldest one
+    ages out. Lock is held only across deque ops, not across the sleep.
+    """
+
+    _WINDOW_S = 60.0
+
+    def __init__(self, rpm: int) -> None:
+        self.rpm = rpm
+        self._times: deque[float] = deque()
+        self._lock = threading.Lock()
+
+    def acquire(self) -> None:
+        while True:
+            now = time.monotonic()
+            with self._lock:
+                cutoff = now - self._WINDOW_S
+                while self._times and self._times[0] <= cutoff:
+                    self._times.popleft()
+                if len(self._times) < self.rpm:
+                    self._times.append(now)
+                    return
+                # +5ms cushion past the oldest call's 60s mark so we don't
+                # wake a hair early and re-loop on the same boundary.
+                wait = self._times[0] + self._WINDOW_S - now + 0.005
+            if wait > 0:
+                time.sleep(wait)
+
+
+# Shared limiters keyed by (base_url, api_model). Multiple OpenAIClient
+# instances pointed at the same model share one bucket — which is what
+# the provider's RPM accounting sees anyway.
+_LIMITERS: dict[tuple[str, str], _SlidingWindowRPM] = {}
+_LIMITERS_LOCK = threading.Lock()
+
+
+def _resolve_rpm(api_model: str, explicit: Optional[int]) -> Optional[int]:
+    """Pick an RPM cap: explicit kwarg > per-model env > global env > table."""
+    if explicit is not None:
+        return explicit if explicit > 0 else None
+    env_key = "COSTRAG_RPM_" + api_model.upper().replace("-", "_").replace(".", "_")
+    for key in (env_key, "COSTRAG_RPM"):
+        raw = os.getenv(key)
+        if raw:
+            try:
+                val = int(raw)
+            except ValueError:
+                continue
+            return val if val > 0 else None
+    return _DEFAULT_RPM.get(api_model)
+
+
+def _get_limiter(base_url: Optional[str], api_model: str, rpm: int) -> _SlidingWindowRPM:
+    key = (base_url or "openai", api_model)
+    with _LIMITERS_LOCK:
+        lim = _LIMITERS.get(key)
+        if lim is None or lim.rpm != rpm:
+            lim = _SlidingWindowRPM(rpm)
+            _LIMITERS[key] = lim
+        return lim
+
+
 class OpenAIClient(LLMClient):
     """Instrumented chat-completions client for OpenAI-compatible APIs.
 
@@ -98,6 +175,12 @@ class OpenAIClient(LLMClient):
     default_temperature: Sampling temperature unless overridden.
     max_retries        : Bounded retries on transient API failures
                          (timeouts, 5xx, rate limits) with exponential backoff.
+    rpm                : Client-side requests-per-minute cap shared across
+                         all OpenAIClient instances pointed at the same
+                         (base_url, api_model). ``None`` → resolve from
+                         env (``COSTRAG_RPM_<API_MODEL>`` or
+                         ``COSTRAG_RPM``) then from the per-model default
+                         table; pass ``0`` to disable explicitly.
     extra_body         : Provider-specific request fields merged into every
                          call (e.g. DeepSeek V4 ``{"thinking": {"type":
                          "disabled"}}`` to force Non-Thinking mode).
@@ -114,6 +197,7 @@ class OpenAIClient(LLMClient):
         default_max_tokens: int = 1024,
         default_temperature: float = 0.7,
         max_retries: int = 8,
+        rpm: Optional[int] = None,
         extra_body: Optional[dict] = None,
     ) -> None:
         super().__init__(model=model, token_log=token_log)
@@ -133,6 +217,12 @@ class OpenAIClient(LLMClient):
         self.max_retries = max_retries
         self.extra_body = extra_body
         self._client = OpenAI(api_key=key, base_url=base_url)
+        resolved_rpm = _resolve_rpm(self.api_model, rpm)
+        self._limiter = (
+            _get_limiter(base_url, self.api_model, resolved_rpm)
+            if resolved_rpm
+            else None
+        )
 
     def _raw_call(self, prompt: str, **kwargs) -> tuple[str, Usage]:
         """Execute one chat-completion. Returns (text, real token usage).
@@ -192,6 +282,10 @@ class OpenAIClient(LLMClient):
         attempt = 0
         while True:
             try:
+                if self._limiter is not None:
+                    # Throttle every attempt — a 429 already consumed a slot
+                    # server-side, so retries must wait their turn too.
+                    self._limiter.acquire()
                 return self._client.chat.completions.create(**req)
             except Exception as exc:  # noqa: BLE001 - classified by _is_transient
                 attempt += 1

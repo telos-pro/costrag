@@ -67,6 +67,7 @@ _METHODS = ("naive-rag", "hybrid-rag", "amem", "memgpt", "memorybank", "ours")
 # retired 2026-07-24) and default to Thinking mode — we force Non-Thinking
 # via extra_body so token counts / $ reflect the non-reasoning regime.
 _DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 _V4_NON_THINKING = {"thinking": {"type": "disabled"}}
 _BACKBONES: dict[str, dict] = {
     "gpt-4o-mini": {
@@ -104,6 +105,27 @@ _BACKBONES: dict[str, dict] = {
         "key_env": "DEEPSEEK_API_KEY",
         "extra_body": _V4_NON_THINKING,
     },
+    "hy3-preview": {
+        "model": "tencent-hy3-preview",
+        "api_model": "tencent/hy3-preview",
+        "base_url": _OPENROUTER_BASE_URL,
+        "key_env": "OPENROUTER_API_KEY",
+        "extra_body": None,
+    },
+    "gemini-3-1-pro-preview": {
+        "model": "gemini-3-1-pro",
+        "api_model": "google/gemini-3.1-pro-preview",
+        "base_url": _OPENROUTER_BASE_URL,
+        "key_env": "OPENROUTER_API_KEY",
+        "extra_body": None,
+    },
+    "kimi-k2-6": {
+        "model": "moonshot-kimi-k2-6",
+        "api_model": "moonshotai/kimi-k2.6",
+        "base_url": _OPENROUTER_BASE_URL,
+        "key_env": "OPENROUTER_API_KEY",
+        "extra_body": None,
+    },
 }
 
 
@@ -116,7 +138,16 @@ class _OursRunner:
 
     def answer(self, question: str, qa_id: str, choices: list[str] | None = None) -> dict:
         out = self.controller.answer(question, qa_id, choices=choices)
-        return {"answer": out["answer"], "abstained": out["trajectory"].abstained}
+        traj = out["trajectory"]
+        return {
+            "answer": out["answer"],
+            "abstained": traj.abstained,
+            # SGT rule firing audit — needed to rebuild tab:gate-dist from
+            # results-*.jsonl without re-running. Cheap to log.
+            "gate_rule_counts": traj.gate_decision_counts,
+            "n_rounds": traj.n_rounds,
+            "n_planner_calls": traj.n_planner_calls,
+        }
 
 
 def _ingest_memory_store(conv, embedder, llm, turn_limit) -> MemoryStore:
@@ -216,12 +247,22 @@ def _run_one_unit(method, conv, args, out_dir, stamp, backbone):
 
     # --resume: a unit whose result file is complete is skipped and reloaded.
     if args.resume and results_path.exists() and usage_path.exists():
-        rows = [
-            json.loads(ln)
-            for ln in results_path.read_text(encoding="utf-8").splitlines()
-            if ln.strip()
-        ]
-        if len(rows) >= len(qa_items):
+        rows = []
+        corrupt = False
+        for ln in results_path.read_text(encoding="utf-8").splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                rows.append(json.loads(ln))
+            except json.JSONDecodeError:
+                corrupt = True
+        if corrupt:
+            print(
+                f"[{method}][conv {conv_id}] resume: corrupt results file "
+                f"({len(rows)} valid rows) — re-running unit"
+            )
+        elif len(rows) >= len(qa_items):
             print(f"[{method}][conv {conv_id}] resume: skip ({len(rows)} rows)")
             return method, conv_id, rows, results_path, usage_path
 
@@ -257,6 +298,7 @@ def _run_one_unit(method, conv, args, out_dir, stamp, backbone):
             except Exception as exc:  # keep the run alive on transient errors
                 prediction, abstained, error = "", False, repr(exc)
                 errored = True
+                out = {}
                 print(f"  [{method}][{qa.qa_id}] ERROR: {exc}")
             rec = common.score_prediction(prediction, qa, embedder)
             rec.update(
@@ -271,6 +313,11 @@ def _run_one_unit(method, conv, args, out_dir, stamp, backbone):
                 errored=errored,
                 error=error,
             )
+            # Pass through any optional method-specific audit fields (e.g.
+            # CostRAG's SGT rule firing histogram). Only present on ``ours``.
+            for k in ("gate_rule_counts", "n_rounds", "n_planner_calls"):
+                if k in out:
+                    rec[k] = out[k]
             rf.write(json.dumps(rec, ensure_ascii=False) + "\n")
             rf.flush()
             results.append(rec)

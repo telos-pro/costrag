@@ -199,3 +199,47 @@ class TreeIndex(Index):
 
     def __len__(self) -> int:
         return len(self.nodes)
+
+    # ------------------------------------------------------------------
+    # Persistence  (cache an expensive RAPTOR build)
+    # ------------------------------------------------------------------
+
+    def save(self, path: str) -> None:
+        """Pickle the flattened tree (nodes + order) to ``path``.
+
+        Only the retrieval-side state is persisted: node texts, embeddings,
+        keywords, levels and child links. The RAPTOR build (clustering +
+        per-cluster summarization LLM calls) is the expensive part — caching
+        ``self.nodes`` lets a re-run skip it entirely. The embedder/LLM are
+        *not* pickled; they are re-injected by :meth:`load`.
+        """
+        import pickle
+
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "wb") as f:
+            pickle.dump({"nodes": self.nodes, "order": self._order}, f)
+
+    @classmethod
+    def load(
+        cls,
+        path: str,
+        embedder: Embedder,
+        llm: LLMClient,
+        *,
+        raptor_root: Optional[str] = None,
+    ) -> "TreeIndex":
+        """Rehydrate a :class:`TreeIndex` from a :meth:`save` pickle.
+
+        Node embeddings were produced by the original run's encoder; pass the
+        same ``embedder`` so query vectors stay in the same space.
+        """
+        import pickle
+
+        with open(path, "rb") as f:
+            state = pickle.load(f)
+        index = cls(embedder=embedder, llm=llm, raptor_root=raptor_root)
+        index.nodes = state["nodes"]
+        index._order = state["order"]
+        return index
+
