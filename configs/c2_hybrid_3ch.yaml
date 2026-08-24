@@ -1,0 +1,41 @@
+# C2: Hybrid RAPTOR 3-channel (sem + answerability + kw) — the existing
+# paper's main contribution. Used as RQ1's reference point.
+
+experiment_id: c2_hybrid_3ch
+
+channels:
+  semantic: true
+  keyword: true
+  answerability: true
+
+sgt:
+  enabled: false
+
+adm:
+  enabled: false
+
+index:
+  shortlist_n: 100
+  retrieve_k: 10
+  chunk_size: 200
+  bm25_k1: 1.5
+  bm25_b: 0.75
+  embedding_model: openai-text-embedding-3-small
+
+controller:
+  l_max: 3
+  consecutive_failure_threshold: 2
+
+models:
+  summary:    deepseek-v3-2
+  metadata:   deepseek-v3-2
+  qgen:       deepseek-v3-2
+  link_judge: deepseek-v3-2
+  planner:    claude-sonnet-4-6
+  generator:  claude-sonnet-4-6
+
+logging:
+  token_log_path: runs/${experiment_id}/usage.jsonl
+  trajectory_path: runs/${experiment_id}/trajectories.jsonl
+
+seed: 42

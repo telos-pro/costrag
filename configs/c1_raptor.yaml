@@ -1,0 +1,36 @@
+# C1: Vanilla RAPTOR (semantic only). The tree-baseline floor.
+
+experiment_id: c1_raptor
+
+channels:
+  semantic: true
+  keyword: false
+  answerability: false
+
+sgt:
+  enabled: false
+
+adm:
+  enabled: false
+
+index:
+  shortlist_n: 100
+  retrieve_k: 10
+  chunk_size: 200
+  embedding_model: openai-text-embedding-3-small
+
+controller:
+  l_max: 3
+
+models:
+  summary:    deepseek-v3-2
+  metadata:   deepseek-v3-2
+  qgen:       deepseek-v3-2
+  link_judge: deepseek-v3-2
+  planner:    claude-sonnet-4-6
+  generator:  claude-sonnet-4-6
+
+logging:
+  token_log_path: runs/${experiment_id}/usage.jsonl
+
+seed: 42
